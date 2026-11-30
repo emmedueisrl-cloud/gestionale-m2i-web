@@ -201,7 +201,7 @@ function ModificaCliente() {
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setDati(prev => ({ ...prev, [name]: value,
+    setDati(prev => ({ ...prev, [name]: name === 'provincia' ? value.toUpperCase() : value,
       ...(name === 'tipoTassazione' && value === 'TRAT. ACC.' && prev.tipoCliente === 'PRIVATO' ? presetFatturazionePrivato : {}),
       ...(name === 'tipoTassazione' && value === "DICHIARAZIONE D'INTENTO" ? {
         percentualeTassazione: '0', fatturazione_natura: 'N3.5',

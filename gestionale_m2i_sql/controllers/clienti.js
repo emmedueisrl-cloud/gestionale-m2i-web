@@ -213,7 +213,7 @@ module.exports = {
       const update = {};
       for (const [source, target] of Object.entries(mapping)) {
         const value = String(dati[source] ?? '').trim().slice(0, 3000);
-        if (value && !String(cliente[target] ?? '').trim()) update[target] = value;
+        if (value && !String(cliente[target] ?? '').trim()) update[target] = target === 'provincia' ? value.toUpperCase() : value;
       }
       let contract = {};
       try { contract = JSON.parse(cliente.contratto_appalto_dati || '{}') || {}; } catch { /* Dati precedenti non validi. */ }
@@ -394,7 +394,7 @@ module.exports = {
         civico_sede: getVal(dati, "civicoSede"),
         cap: getVal(dati, "cap"),
         citta: getVal(dati, "citta"),
-        provincia: getVal(dati, "provincia"),
+        provincia: String(getVal(dati, "provincia") ?? '').trim().toUpperCase(),
         sede_legale: getVal(dati, "sedeLegale"),
         sede_operativa: typeof getVal(dati, "sedeOperativa") === 'object' ? JSON.stringify(getVal(dati, "sedeOperativa")) : getVal(dati, "sedeOperativa"),
         titolare: getVal(dati, "titolare"),
@@ -536,7 +536,7 @@ module.exports = {
           civico_sede: getVal(dati, "civicoSede"),
           cap: getVal(dati, "cap"),
           citta: getVal(dati, "citta"),
-          provincia: getVal(dati, "provincia"),
+          provincia: String(getVal(dati, "provincia") ?? '').trim().toUpperCase(),
           sede_legale: getVal(dati, "sedeLegale"),
           sede_operativa: typeof getVal(dati, "sedeOperativa") === 'object' ? JSON.stringify(getVal(dati, "sedeOperativa")) : getVal(dati, "sedeOperativa"),
           titolare: getVal(dati, "titolare"),

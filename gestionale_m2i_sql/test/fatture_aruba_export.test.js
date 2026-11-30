@@ -53,6 +53,15 @@ test('senza nome banca il bonifico conserva l’IBAN senza inventare l’istitut
   assert.equal(payment.IBAN, company.fatturazione_iban);
 });
 
+test('esporta le sigle provinciali in maiuscolo anche se la scheda le contiene in minuscolo', async () => {
+  const document = await parse(buildInvoice({ ...base,
+    company: { ...company, fatturazione_provincia: 'rm' },
+    client: { ...client, provincia: 'rm' } }));
+  const header = document.FatturaElettronica.FatturaElettronicaHeader;
+  assert.equal(header.CedentePrestatore.Sede.Provincia, 'RM');
+  assert.equal(header.CessionarioCommittente.Sede.Provincia, 'RM');
+});
+
 test('rifiuta uno scorporo parziale senza aggiungere la vecchia descrizione', async () => {
   const splitRow = { ...row, scorporiFattura: [{ descrizione: 'Secondo servizio', imponibile: 30 }] };
   const db = table => {

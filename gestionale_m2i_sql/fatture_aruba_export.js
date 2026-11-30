@@ -28,7 +28,7 @@ function party(profile, issuer) {
   if (!issuer && value(profile.civico_sede)) sede.NumeroCivico = value(profile.civico_sede);
   sede.CAP = value(issuer ? profile.fatturazione_cap : profile.cap);
   sede.Comune = value(issuer ? profile.fatturazione_citta : profile.citta);
-  const province = value(issuer ? profile.fatturazione_provincia : profile.provincia);
+  const province = value(issuer ? profile.fatturazione_provincia : profile.provincia).toUpperCase();
   if (province) sede.Provincia = province;
   sede.Nazione = value(profile.fatturazione_paese).toUpperCase();
   const result = { DatiAnagrafici: identity, Sede: sede };
