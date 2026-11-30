@@ -295,7 +295,7 @@ module.exports = {
 
     const candidati = await connection('clienti')
       .select('id', 'ragione_sociale', 'tariffa_oraria_operatore', 'quotazione_tipo', 'quotazione_importo',
-        'tipo_tassazione', 'percentuale_tassazione', 'note_fisse_elaborato', 'attivo', 'tipo_rapporto', 'data_cessazione')
+        'tipo_tassazione', 'percentuale_tassazione', 'note_fisse_elaborato', 'attivo', 'tipo_rapporto', 'data_cessazione', 'data_riattivazione_programmata')
       .where(function() { this.where('cestinato', 0).orWhereNull('cestinato'); });
     const periodi = candidati.length ? await connection('clienti_periodi_attivita')
       .whereIn('cliente_id', candidati.map(c => c.id)) : [];
@@ -310,7 +310,11 @@ module.exports = {
       if (c.attivo === 'Bozza') return false;
       if (c.tipo_rapporto === 'solo_extra') return false;
       const intervalli = periodiPerCliente.get(c.id);
-      if (intervalli?.length) return intervalli.some(p => (!p.data_inizio || p.data_inizio <= ultimoGiorno) && (!p.data_fine || p.data_fine >= primoGiorno));
+      if (intervalli?.some(p => (!p.data_inizio || p.data_inizio <= ultimoGiorno) && (!p.data_fine || p.data_fine >= primoGiorno))) return true;
+      if (c.attivo === 'Cessato' && c.data_riattivazione_programmata) {
+        return c.data_riattivazione_programmata <= ultimoGiorno;
+      }
+      if (intervalli?.length) return false;
       // Compatibilità per clienti creati dopo l'avvio o cessazioni storiche senza periodo migrato.
       return c.attivo === 'SI' || (c.attivo === 'Cessato' && c.data_cessazione && c.data_cessazione >= primoGiorno);
     });

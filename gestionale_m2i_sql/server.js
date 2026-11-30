@@ -76,6 +76,21 @@ const operatori = require('./operatori');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+let ultimoGiornoRiattivazioni = '';
+let sincronizzazioneRiattivazioni;
+async function sincronizzaRiattivazioniClienti() {
+  const parti = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Rome',
+    year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const parte = tipo => parti.find(item => item.type === tipo).value;
+  const oggi = `${parte('year')}-${parte('month')}-${parte('day')}`;
+  if (ultimoGiornoRiattivazioni === oggi) return;
+  if (!sincronizzazioneRiattivazioni) {
+    sincronizzazioneRiattivazioni = api.attivaRiattivazioniProgrammate()
+      .then(() => { ultimoGiornoRiattivazioni = oggi; })
+      .finally(() => { sincronizzazioneRiattivazioni = null; });
+  }
+  await sincronizzazioneRiattivazioni;
+}
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
@@ -121,8 +136,11 @@ const publicAgenda = createPublicAgenda(knex);
 const publicAppuntamenti = createPublicAppuntamenti(knex);
 app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
 app.use('/api', async (req, res, next) => {
-  await aggiornaCessazioni();
-  next();
+  try {
+    await aggiornaCessazioni();
+    await sincronizzaRiattivazioniClienti();
+    next();
+  } catch (error) { next(error); }
 });
 app.use('/api/auth', auth.router);
 app.get('/api/public/agenda/:token', async (req, res) => {
@@ -1708,6 +1726,7 @@ Promise.resolve().then(async () => {
   }
   await descrizioniFatture.initialize(knex);
   await workflowElaborati.initialize();
+  await sincronizzaRiattivazioniClienti();
   initializationStep = 'servizi extra e costi dipendenti';
   await serviziExtra.initialize();
   await employeeCostReport.initialize();
@@ -1724,6 +1743,8 @@ Promise.resolve().then(async () => {
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
     console.log(`Gestionale M2I attivo sulla porta ${PORT}`);
   });
+  setInterval(() => sincronizzaRiattivazioniClienti().catch(error =>
+    console.error('[RIATTIVAZIONI CLIENTI]', error)), 60_000).unref();
 }).catch(error => {
   console.error(`Avvio bloccato durante ${initializationStep}: inizializzazione database non riuscita.`, error.stack || error.message);
   process.exitCode = 1;

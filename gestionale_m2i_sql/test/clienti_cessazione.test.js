@@ -68,6 +68,46 @@ test('la migrazione conserva il periodo di un cliente già cessato', async () =>
   assert.equal(await visible('C_LEGACY', 9), true);
 });
 
+test('una riattivazione futura è visibile solo negli elaborati e nei menu del periodo previsto', async () => {
+  await knex('clienti').insert({ id: 'C_PROGRAMMATO', ragione_sociale: 'Cliente programmato',
+    partita_iva: 'TEST-PROGRAMMATO' });
+  await clienti.cessaCliente('C_PROGRAMMATO', '2026-07-15');
+  await clienti.riattivaCliente('C_PROGRAMMATO', '2100-01-10');
+  const programmato = await knex('clienti').where({ id: 'C_PROGRAMMATO' }).first();
+  assert.equal(programmato.attivo, 'Cessato');
+  assert.equal(programmato.data_riattivazione_programmata, '2100-01-10');
+  assert.equal(await visible('C_PROGRAMMATO', 12, 2099), false);
+  assert.equal(await visible('C_PROGRAMMATO', 1, 2100), true);
+  assert.equal((await clienti.recuperaClientiAttivi()).some(c => c.id === 'C_PROGRAMMATO'), false);
+  assert.equal((await clienti.recuperaClientiAttivi(1, 2100)).some(c => c.id === 'C_PROGRAMMATO'), true);
+  await knex('note_elaborati').insert({ tipo: 'cliente', soggetto_id: 'C_PROGRAMMATO',
+    mese: 1, anno: 2100, testo: 'Preparazione gennaio' });
+  await assert.rejects(() => clienti.riattivaCliente('C_PROGRAMMATO', '2100-02-01'), /dati preparati/);
+  await assert.rejects(() => clienti.annullaRiattivazioneCliente('C_PROGRAMMATO'), /dati preparati/);
+  await knex('note_elaborati').where({ tipo: 'cliente', soggetto_id: 'C_PROGRAMMATO' }).del();
+  await clienti.riattivaCliente('C_PROGRAMMATO', '2100-02-01');
+  assert.equal(await visible('C_PROGRAMMATO', 1, 2100), false);
+  assert.equal(await visible('C_PROGRAMMATO', 2, 2100), true);
+  await clienti.annullaRiattivazioneCliente('C_PROGRAMMATO');
+  assert.equal(await visible('C_PROGRAMMATO', 2, 2100), false);
+});
+
+test('alla data prevista la riattivazione viene applicata una sola volta', async () => {
+  await knex('clienti').insert({ id: 'C_SCADENZA', ragione_sociale: 'Cliente scadenza',
+    partita_iva: 'TEST-SCADENZA' });
+  await clienti.cessaCliente('C_SCADENZA', '2026-07-15');
+  await clienti.riattivaCliente('C_SCADENZA', '2100-02-10');
+  await knex('clienti').where({ id: 'C_SCADENZA' })
+    .update({ data_riattivazione_programmata: '2026-11-30' });
+  await clienti.attivaRiattivazioniProgrammate();
+  await clienti.attivaRiattivazioniProgrammate();
+  const attivo = await knex('clienti').where({ id: 'C_SCADENZA' }).first();
+  assert.equal(attivo.attivo, 'SI');
+  assert.equal(attivo.data_riattivazione_programmata, null);
+  assert.deepEqual((await knex('clienti_periodi_attivita').where({ cliente_id: 'C_SCADENZA' }))
+    .map(p => [p.data_inizio, p.data_fine]), [[null, '2026-07-15'], ['2026-11-30', null]]);
+});
+
 test('cliente blindato può essere cessato dal primo giorno dell’ultimo mese blindato', async () => {
   await workflow.lockRow('cliente', 8, 2026, 'C_LOCK');
   await assert.rejects(() => clienti.eliminaCliente('C_LOCK'), /mese blindato/);

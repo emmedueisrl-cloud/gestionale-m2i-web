@@ -32,6 +32,9 @@ async function initialize() {
   if (!await knex.schema.hasColumn('clienti', 'data_cessazione')) {
     await knex.raw('ALTER TABLE clienti ADD COLUMN data_cessazione TEXT');
   }
+  if (!await knex.schema.hasColumn('clienti', 'data_riattivazione_programmata')) {
+    await knex.schema.alterTable('clienti', table => table.text('data_riattivazione_programmata'));
+  }
   if (!await knex.schema.hasTable('clienti_periodi_attivita')) {
     await knex.schema.createTable('clienti_periodi_attivita', t => {
       t.increments('id').primary();

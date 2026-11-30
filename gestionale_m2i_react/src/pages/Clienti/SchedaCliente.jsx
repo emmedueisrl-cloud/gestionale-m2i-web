@@ -166,6 +166,9 @@ export default function SchedaCliente() {
               {data.attivo === 'SI' ? 'ATTIVO' : data.attivo === 'Bozza' ? 'BOZZA' : data.attivo === 'Cessato' ? 'CESSATO' : 'NON ATTIVO'}
             </span>
             {data.data_cessazione && <span className="mt-2 text-xs text-slate-400">Dal {formattaData(data.data_cessazione)}</span>}
+            {data.data_riattivazione_programmata && <span className="mt-2 text-center text-xs font-semibold text-amber-300">
+              Riattivazione prevista il {formattaData(data.data_riattivazione_programmata)}
+            </span>}
           </div>
         </div>
       </div>

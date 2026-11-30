@@ -55,6 +55,7 @@ CREATE TABLE clienti (
     attivo TEXT DEFAULT 'SI',
     tipo_rapporto TEXT NOT NULL DEFAULT 'continuativo',
     data_cessazione TEXT,
+    data_riattivazione_programmata TEXT,
     note TEXT,
     data_creazione TEXT DEFAULT CURRENT_TIMESTAMP,
     creato_da TEXT

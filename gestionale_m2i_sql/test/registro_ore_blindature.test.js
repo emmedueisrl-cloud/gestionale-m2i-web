@@ -34,6 +34,19 @@ async function fixture(method = 'Calendarizzata') {
   return { id, a, b, get, row, save, lock, physical };
 }
 
+test('può preparare le ore del mese programmato ma non prima del giorno di riattivazione', async () => {
+  const f = await fixture();
+  await knex('clienti').where({ id: f.b }).update({ attivo: 'Cessato',
+    data_riattivazione_programmata: '2026-12-15' });
+  const save = async giorni => ore.salvaPresenzeMensili({ idDipendente: f.id, mese: 12, anno: 2026,
+    revisione: (await ore.recuperaOreMensili(f.id, 12, 2026)).revisione,
+    righe: [{ idCliente: f.b, causale: 'Ordinario', giorni }] });
+  await assert.rejects(() => save([2, ...Array(30).fill(0)]), /prima della riattivazione/);
+  const giorni = Array(31).fill(0); giorni[14] = 2;
+  await save(giorni);
+  assert.equal((await knex('registro_ore').where({ dipendente_id: f.id, cliente_id: f.b, mese: 12, anno: 2026 }).first()).ore_totali, 2);
+});
+
 for (const method of ['Calendarizzata', 'Mensile Totale']) test(`${method}: preserva integralmente cliente blindato e modifica cliente aperto`, async () => {
   const f = await fixture(method);
   await f.lock();

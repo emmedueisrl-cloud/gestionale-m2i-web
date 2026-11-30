@@ -154,6 +154,24 @@ module.exports = {
       if (righe.some(r => state.clienteBloccato(r?.idCliente))) {
         throw new Error('Non puoi inserire o modificare ore di un cliente blindato.');
       }
+      const clientiProgrammati = new Map((await trx('clienti')
+        .whereIn('id', [...new Set(righe.map(r => r?.idCliente).filter(Boolean))])
+        .where({ attivo: 'Cessato' }).whereNotNull('data_riattivazione_programmata')
+        .select('id', 'data_riattivazione_programmata'))
+        .map(c => [c.id, c.data_riattivazione_programmata]));
+      for (const r of righe) {
+        const inizio = clientiProgrammati.get(r?.idCliente);
+        if (!inizio) continue;
+        const meseRiga = `${anno}-${String(mese).padStart(2, '0')}`;
+        if (meseRiga < inizio.slice(0, 7) &&
+            (Number(r.ore_totali) > 0 || r.giorni?.some(h => Number(h) > 0))) {
+          throw new Error('Non puoi registrare ore prima del mese di riattivazione programmata.');
+        }
+        if (metodoInserimento === 'Calendarizzata' && meseRiga === inizio.slice(0, 7) &&
+            r.giorni?.slice(0, Number(inizio.slice(8, 10)) - 1).some(h => Number(h) > 0)) {
+          throw new Error(`Non puoi registrare ore prima della riattivazione del ${inizio}.`);
+        }
+      }
       const giorniNelMese = new Date(anno, mese, 0).getDate();
       const totaliGiornalieri = Array(31).fill(0);
       let totaleMensile = 0;
@@ -239,7 +257,8 @@ module.exports = {
       const targetGiorno = mapGiorni[p.giorno_settimana];
       if (!targetGiorno) continue;
 
-      const cliInfo = await knex('clienti').select('ragione_sociale').where('id', p.cliente_id).first();
+      const cliInfo = await knex('clienti').select('ragione_sociale', 'attivo', 'data_riattivazione_programmata')
+        .where('id', p.cliente_id).first();
       const key = `${p.cliente_id}_Ordinario`;
       if (!result[key]) {
         result[key] = {
@@ -259,7 +278,9 @@ module.exports = {
         if (dayOfWeek === 0) dayOfWeek = 7;
         
         if (dayOfWeek === targetGiorno) {
-          result[key].giorni[g - 1] = ore;
+          const data = `${anno}-${String(mese).padStart(2, '0')}-${String(g).padStart(2, '0')}`;
+          if (cliInfo?.attivo !== 'Cessato' || !cliInfo.data_riattivazione_programmata ||
+              data >= cliInfo.data_riattivazione_programmata) result[key].giorni[g - 1] = ore;
         }
       }
     }

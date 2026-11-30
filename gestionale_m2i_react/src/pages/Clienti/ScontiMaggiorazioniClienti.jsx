@@ -49,7 +49,7 @@ export default function ScontiMaggiorazioniClienti() {
   useEffect(() => {
     async function loadFiltri() {
       try {
-        const cls = await recuperaElencoClienti();
+        const cls = await recuperaElencoClienti(mese, anno);
         setClienti(cls || []);
       } catch (err) {
         console.error(err);
@@ -58,7 +58,7 @@ export default function ScontiMaggiorazioniClienti() {
       }
     }
     loadFiltri();
-  }, []);
+  }, [mese, anno]);
 
   const caricaRegolazioni = useCallback(async () => {
     setIsLoading(true);

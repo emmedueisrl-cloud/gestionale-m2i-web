@@ -120,11 +120,11 @@ export default function RegistroOre() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([recuperaElencoDipendenti(), recuperaElencoClienti()])
+    Promise.all([recuperaElencoDipendenti(), recuperaElencoClienti(mese, anno)])
       .then(([dips, clis]) => { if (active) { setDipendenti(dips || []); setClienti(clis || []); } })
       .catch(err => { if (active) setModalState({ isOpen: true, type: 'error', message: err.message }); });
     return () => { active = false; };
-  }, []);
+  }, [mese, anno]);
 
   useEffect(() => {
     const warn = event => {

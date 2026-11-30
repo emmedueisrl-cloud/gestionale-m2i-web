@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Building2, Loader2, Plus, Eye, Edit, Trash2, Power, FileText } from 'lucide-react';
+import { Building2, Loader2, Plus, Eye, Edit, Trash2, Power, FileText, CalendarX } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import DataTable from '../../components/ui/DataTable';
 import ModernModal from '../../components/ui/ModernModal';
-import { recuperaTuttiIClienti, recuperaClientiCestinati, eliminaCliente, ripristinaCliente, cessaCliente, riattivaCliente } from '../../api/clienti';
+import { recuperaTuttiIClienti, recuperaClientiCestinati, eliminaCliente, ripristinaCliente, cessaCliente, riattivaCliente, annullaRiattivazioneCliente } from '../../api/clienti';
 
 export default function ClientiPage() {
   const navigate = useNavigate();
@@ -93,6 +93,17 @@ export default function ClientiPage() {
     }
   };
 
+  const handleAnnullaRiattivazione = async (id) => {
+    try {
+      await annullaRiattivazioneCliente(id);
+      loadData();
+    } catch (error) {
+      setModal({ isOpen: true, type: 'error', title: 'Attenzione',
+        content: error.message || 'Errore durante l’annullamento della riattivazione.',
+        primaryAction: { label: 'Chiudi', onClick: () => setModal({ isOpen: false }) } });
+    }
+  };
+
   const handleRipristina = async (cli) => {
     try {
       await ripristinaCliente(cli.id);
@@ -118,7 +129,11 @@ export default function ClientiPage() {
       header: 'Stato', 
       accessor: 'attivo',
       render: (row) => {
-        let stato = row.attivo === 'SI' ? 'Attivo' : (row.attivo === 'Cessato' ? `Cessato${row.data_cessazione ? ` dal ${row.data_cessazione.split('-').reverse().join('/')}` : ''}` : (row.attivo === 'Bozza' ? 'Bozza' : 'Non Attivo'));
+        let stato = row.attivo === 'SI' ? 'Attivo' : (row.attivo === 'Cessato'
+          ? row.data_riattivazione_programmata
+            ? `Cessato · riattivazione ${row.data_riattivazione_programmata.split('-').reverse().join('/')}`
+            : `Cessato${row.data_cessazione ? ` dal ${row.data_cessazione.split('-').reverse().join('/')}` : ''}`
+          : (row.attivo === 'Bozza' ? 'Bozza' : 'Non Attivo'));
         let colorClass = row.attivo === 'SI' ? 'bg-emerald-500/20 text-emerald-300' : (row.attivo === 'Cessato' ? 'bg-fuchsia-500/20 text-fuchsia-400' : (row.attivo === 'Bozza' ? 'bg-amber-500/20 text-amber-400' : 'bg-slate-500/20 text-slate-300'));
         
         return (
@@ -200,20 +215,20 @@ export default function ClientiPage() {
                     setModal({
                       isOpen: true,
                       type: 'warning',
-                      title: 'Riattiva Cliente',
+                      title: row.data_riattivazione_programmata ? 'Modifica riattivazione programmata' : 'Riattiva Cliente',
                       content: (
                         <div className="space-y-3 text-left">
-                          <p>Indica da quando {row.ragione_sociale} è tornato attivo. I mesi tra la cessazione e questa data resteranno esclusi dagli elaborati aperti.</p>
+                          <p>Indica da quando {row.ragione_sociale} sarà attivo. Se scegli una data futura, resterà cessato fino a quel giorno ma potrai già preparare l’elaborato del mese previsto.</p>
+                          <p className="text-xs text-amber-200">Una data a metà mese include il cliente nell’elaborato dell’intero mese; verifica manualmente il corrispettivo.</p>
                           <label className="block font-semibold text-slate-200" htmlFor="data-riattivazione-cliente">Data di riattivazione</label>
                           <input id="data-riattivazione-cliente" ref={dataRiattivazioneRef} type="date" required
-                            defaultValue={new Date().toLocaleDateString('sv-SE')}
+                            defaultValue={row.data_riattivazione_programmata || new Date().toLocaleDateString('sv-SE')}
                             min={row.data_cessazione || undefined}
-                            max={new Date().toLocaleDateString('sv-SE')}
                             className="w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-white" />
                         </div>
                       ),
                       primaryAction: {
-                        label: 'Riattiva Cliente',
+                        label: row.data_riattivazione_programmata ? 'Aggiorna data' : 'Conferma riattivazione',
                         onClick: () => {
                           const data = dataRiattivazioneRef.current?.value;
                           if (!data) { window.alert('Seleziona la data di riattivazione.'); return; }
@@ -225,9 +240,23 @@ export default function ClientiPage() {
                     });
                   }}
                   className="flex items-center justify-center p-1.5 bg-slate-900 border border-emerald-700 rounded-lg text-emerald-400 hover:bg-emerald-500/20 transition-all shadow-sm"
-                  title="Riattiva Cliente"
+                  title={row.data_riattivazione_programmata ? 'Modifica riattivazione programmata' : 'Riattiva Cliente'}
                 >
                   <Power className="w-4 h-4" />
+                </button>
+              )}
+
+              {row.attivo === 'Cessato' && row.data_riattivazione_programmata && (
+                <button onClick={() => setModal({ isOpen: true, type: 'warning',
+                  title: 'Annulla riattivazione programmata',
+                  content: `Annullare la riattivazione di ${row.ragione_sociale}? I dati già preparati per il periodo futuro devono essere rimossi prima.`,
+                  primaryAction: { label: 'Annulla programmazione', onClick: () => {
+                    setModal({ isOpen: false }); handleAnnullaRiattivazione(row.id);
+                  } },
+                  secondaryAction: { label: 'Indietro', onClick: () => setModal({ isOpen: false }) }
+                })} className="flex items-center justify-center p-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-300 hover:border-amber-500/50"
+                  title="Annulla riattivazione programmata" aria-label="Annulla riattivazione programmata">
+                  <CalendarX className="w-4 h-4" />
                 </button>
               )}
 

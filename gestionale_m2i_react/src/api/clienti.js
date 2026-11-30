@@ -8,8 +8,8 @@ export async function recuperaListaOperatoriCommerciali() {
  * Recupera l'elenco dei clienti attivi per le dropdown o liste.
  * @returns {Array}
  */
-export async function recuperaElencoClienti() {
-  return await apiCall('recuperaClientiAttivi');
+export async function recuperaElencoClienti(mese, anno) {
+  return await apiCall('recuperaClientiAttivi', mese && anno ? [mese, anno] : []);
 }
 
 /**
@@ -162,5 +162,9 @@ export async function cessaCliente(id, dataCessazione) {
 
 export async function riattivaCliente(id, dataRiattivazione) {
   return await apiCall('riattivaCliente', [id, dataRiattivazione]);
+}
+
+export async function annullaRiattivazioneCliente(id) {
+  return await apiCall('annullaRiattivazioneCliente', [id]);
 }
 

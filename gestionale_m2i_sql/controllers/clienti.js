@@ -69,6 +69,23 @@ function validaDataInizio(value) {
   return value;
 }
 
+async function haDatiPreparati(trx, id, dallaData) {
+  const dalMese = dallaData.slice(0, 7);
+  for (const [table, column, extra] of [
+    ['registro_ore', 'cliente_id'], ['regolazioni_clienti', 'cliente_id'],
+    ['servizi_extra', 'cliente_id'], ['gruppi_fatturazione_extra', 'cliente_id'],
+    ['note_elaborati', 'soggetto_id', 'cliente'],
+    ['righe_bloccate_elaborati', 'soggetto_id', 'cliente']
+  ]) {
+    const query = trx(table).where(column, id);
+    if (extra) query.where('tipo', extra);
+    if (table === 'note_elaborati') query.whereRaw("trim(coalesce(testo, '')) <> ''");
+    query.whereRaw("printf('%04d-%02d', anno, mese) >= ?", [dalMese]);
+    if (await query.first()) return true;
+  }
+  return false;
+}
+
 async function meseBlindatoCliente(trx, id) {
   const riga = await trx('righe_bloccate_elaborati').where({ tipo: 'cliente', soggetto_id: id }).first();
   if (riga) return riga;
@@ -99,11 +116,18 @@ async function chiudiPeriodoAttivo(trx, cliente, data) {
 }
 
 module.exports = {
-  async recuperaClientiAttivi() {
+  async recuperaClientiAttivi(mese, anno) {
+    const m = Number(mese), a = Number(anno);
+    const fineMese = Number.isInteger(m) && m >= 1 && m <= 12 && Number.isInteger(a) && a >= 2000 && a <= 2100
+      ? `${a}-${String(m).padStart(2, '0')}-${String(new Date(a, m, 0).getDate()).padStart(2, '0')}` : null;
     const list = await knex('clienti')
       .select('id', 'ragione_sociale', 'tipo_cliente', 'partita_iva', 'codice_fiscale', 'citta', 'telefono', 'email', 'referente', 'tariffa_oraria_operatore', 'tariffa_oraria_commerciale', 'scadenza_contratto', 'note', 'note_fisse_elaborato', 'indirizzo_sede', 'civico_sede', 'cap', 'provincia', 'sede_legale', 'sede_operativa')
       .where(function() {
         this.where('attivo', 'SI').orWhereNull('attivo').orWhere('attivo', '');
+        if (fineMese) this.orWhere(function() {
+          this.where('attivo', 'Cessato').whereNotNull('data_riattivazione_programmata')
+            .where('data_riattivazione_programmata', '<=', fineMese);
+        });
       })
       .where(function() {
         this.where('cestinato', 0).orWhereNull('cestinato');
@@ -287,6 +311,9 @@ module.exports = {
       const cliente = await trx('clienti').where({ id }).first();
       if (!cliente) throw new Error('Cliente non trovato.');
       if (cliente.cestinato) throw new Error('Cliente già nel cestino.');
+      if (cliente.data_riattivazione_programmata) {
+        throw new Error('Annulla la riattivazione programmata prima di spostare il cliente nel cestino.');
+      }
       if (await meseBlindatoCliente(trx, id)) {
         throw new Error('Cliente presente in un mese blindato: può essere solo cessato, non eliminato.');
       }
@@ -329,7 +356,6 @@ module.exports = {
 
   async riattivaCliente(id, dataRiattivazione) {
     const data = validaDataCessazione(dataRiattivazione);
-    if (data > dataOdiernaItaliana()) throw new Error('La data di riattivazione non può essere futura.');
     return knex.transaction(async trx => {
       const cliente = await trx('clienti').where({ id }).first();
       if (!cliente || cliente.cestinato) throw new Error('Cliente non disponibile.');
@@ -339,6 +365,10 @@ module.exports = {
       if (ultimo && !ultimo.data_fine) throw new Error('Il cliente ha già un periodo di attività aperto.');
       if (ultimaCessazione && data < ultimaCessazione) {
         throw new Error('La riattivazione non può precedere l’ultima cessazione.');
+      }
+      const precedente = cliente.data_riattivazione_programmata;
+      if (precedente && data > precedente && await haDatiPreparati(trx, id, precedente)) {
+        throw new Error('Esistono già dati preparati. Eliminali prima di spostare in avanti la data di riattivazione.');
       }
       const meseInizio = Number(data.slice(0, 4)) * 12 + Number(data.slice(5, 7));
       const mesiChiusi = await trx('mesi_chiusi_clienti').select('mese', 'anno');
@@ -350,14 +380,58 @@ module.exports = {
           throw new Error('La riattivazione coinvolge un mese già chiuso senza questo cliente: scegli una data successiva.');
         }
       }
-      await trx('clienti_periodi_attivita').insert({ cliente_id: id, data_inizio: data, data_fine: null });
-      await trx('clienti').where({ id }).update({ attivo: 'SI', data_cessazione: null });
+      const programmata = data > dataOdiernaItaliana();
+      if (programmata) {
+        await trx('clienti').where({ id }).update({ data_riattivazione_programmata: data });
+      } else {
+        await trx('clienti_periodi_attivita').insert({ cliente_id: id, data_inizio: data, data_fine: null });
+        await trx('clienti').where({ id }).update({ attivo: 'SI', data_cessazione: null,
+          data_riattivazione_programmata: null });
+      }
       await trx('log_attivita').insert({
         categoria: 'Clienti', icona: '✅', colore: '#10b981',
-        descrizione: `Cliente riattivato dal ${data}: <b>${id}</b>`, eseguito_da: 'LocalServer'
+        descrizione: `Cliente ${programmata ? 'programmato per la riattivazione' : 'riattivato'} dal ${data}: <b>${id}</b>`, eseguito_da: 'LocalServer'
       });
       return true;
     });
+  },
+
+  async annullaRiattivazioneCliente(id) {
+    return knex.transaction(async trx => {
+      const cliente = await trx('clienti').where({ id }).first();
+      if (!cliente || cliente.cestinato || cliente.attivo !== 'Cessato' || !cliente.data_riattivazione_programmata) {
+        throw new Error('Nessuna riattivazione programmata da annullare.');
+      }
+      if (await haDatiPreparati(trx, id, cliente.data_riattivazione_programmata)) {
+        throw new Error('Esistono già dati preparati per questa riattivazione. Eliminali prima di annullarla.');
+      }
+      await trx('clienti').where({ id }).update({ data_riattivazione_programmata: null });
+      await trx('log_attivita').insert({ categoria: 'Clienti', icona: '↩️', colore: '#f59e0b',
+        descrizione: `Riattivazione programmata annullata: <b>${id}</b>`, eseguito_da: 'LocalServer' });
+      return true;
+    });
+  },
+
+  async attivaRiattivazioniProgrammate() {
+    const oggi = dataOdiernaItaliana();
+    const clienti = await knex('clienti').where({ attivo: 'Cessato' })
+      .whereNotNull('data_riattivazione_programmata')
+      .where('data_riattivazione_programmata', '<=', oggi).select('id', 'data_riattivazione_programmata');
+    for (const cliente of clienti) {
+      await knex.transaction(async trx => {
+        const attuale = await trx('clienti').where({ id: cliente.id }).first();
+        if (attuale?.attivo !== 'Cessato' || !attuale.data_riattivazione_programmata ||
+            attuale.data_riattivazione_programmata > oggi || attuale.cestinato) return;
+        await trx('clienti_periodi_attivita').insert({ cliente_id: cliente.id,
+          data_inizio: attuale.data_riattivazione_programmata, data_fine: null });
+        await trx('clienti').where({ id: cliente.id }).update({ attivo: 'SI', data_cessazione: null,
+          data_riattivazione_programmata: null });
+        await trx('log_attivita').insert({ categoria: 'Clienti', icona: '✅', colore: '#10b981',
+          descrizione: `Cliente riattivato automaticamente dal ${attuale.data_riattivazione_programmata}: <b>${cliente.id}</b>`,
+          eseguito_da: 'LocalServer' });
+      });
+    }
+    return clienti.length;
   },
 
   async ripristinaCliente(id) {
