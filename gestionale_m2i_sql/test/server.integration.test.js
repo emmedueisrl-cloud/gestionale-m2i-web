@@ -1057,6 +1057,8 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal(accountingLogin.status, 200);
     const accountingCookie = accountingLogin.headers.get('set-cookie')?.split(';')[0];
     const accountingHeaders = { Cookie: accountingCookie };
+    const accountingUser = await accountingLogin.json();
+    assert.equal(accountingUser.accesso_gestionale, false);
     for (const endpoint of [
       '/api/contabilita/cliente/2026/9',
       '/api/contabilita/cliente/2026/9/mancanti',
@@ -1141,6 +1143,43 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
       }
     }
     assert.equal((await fetch(`${base}/api/preventivi`, { headers: { Cookie: accountingCookie } })).status, 403);
+    const setGestionale = (sessionCookie, accesso_gestionale) => fetch(
+      `${base}/api/auth/users/${accountingUser.id}/accesso-gestionale`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+        body: JSON.stringify({ accesso_gestionale })
+      });
+    const elencoClientiGestionale = () => fetch(`${base}/api/run`, {
+      method: 'POST', headers: { ...accountingHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ functionName: 'recuperaClientiAttivi', args: [] })
+    });
+    const accountingMe = () => fetch(`${base}/api/auth/me`, { headers: accountingHeaders }).then(response => response.json());
+    assert.equal((await elencoClientiGestionale()).status, 403);
+    assert.equal((await setGestionale(accountingCookie, true)).status, 403);
+    assert.equal((await setGestionale(operatorCookie, true)).status, 403);
+    assert.equal((await setGestionale(cookie, 'false')).status, 400);
+    assert.equal((await setGestionale(cookie, true)).ok, true);
+    const abilitato = await accountingMe();
+    assert.equal(abilitato.role, 'contabilita');
+    assert.equal(abilitato.accesso_gestionale, true);
+    const clientiGestionali = await elencoClientiGestionale();
+    assert.equal(clientiGestionali.status, 200);
+    assert.equal((await clientiGestionali.json()).success, true);
+    assert.equal((await fetch(`${base}/api/auth/users`, { headers: accountingHeaders })).status, 403);
+    assert.equal((await fetch(`${base}/api/backup-db`, { method: 'HEAD', headers: accountingHeaders })).status, 403);
+    assert.equal((await setGestionale(cookie, false)).ok, true);
+    assert.equal((await accountingMe()).accesso_gestionale, false);
+    assert.equal((await elencoClientiGestionale()).status, 403);
+    assert.equal((await fetch(`${base}/api/contabilita/cliente/2026/9/mancanti`, { headers: accountingHeaders })).status, 200);
+    const creazioneConAccesso = await fetch(`${base}/api/auth/users`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ email: 'accounting-enabled@example.invalid', password: accountingPassword,
+        role: 'contabilita', accesso_gestionale: true })
+    });
+    assert.equal(creazioneConAccesso.status, 201);
+    const nuovoContabile = await creazioneConAccesso.json();
+    assert.equal(nuovoContabile.accesso_gestionale, true);
+    const utenti = await fetch(`${base}/api/auth/users`, { headers: { Cookie: cookie } }).then(response => response.json());
+    assert.equal(utenti.find(user => user.id === nuovoContabile.id)?.accesso_gestionale, true);
     assert.equal((await fetch(`${base}/api/backup-db`, { headers: { Cookie: operatorCookie } })).status, 403);
     assert.equal((await fetch(`${base}/api/backup-excel`, { headers: { Cookie: operatorCookie } })).status, 403);
     assert.equal((await fetch(`${base}/api/health`, { headers: { Cookie: operatorCookie } })).status, 403);

@@ -92,6 +92,20 @@ async function meseBlindatoCliente(trx, id) {
   return trx('dettaglio_mesi_chiusi_clienti').where({ cliente_id: id }).first();
 }
 
+async function ultimaRipresaServizio(id, periodi) {
+  const date = periodi.map(periodo => periodo.data_inizio).filter(Boolean).sort();
+  const ultima = date.at(-1);
+  if (!ultima) return null;
+  if (periodi.length > 1) return ultima;
+
+  // In alcuni storici precedenti è rimasto solo il periodo della ripresa.
+  const evento = await knex('log_attivita').where({ categoria: 'Clienti' }).whereIn('descrizione', [
+    `Cliente riattivato dal ${ultima}: <b>${id}</b>`,
+    `Cliente riattivato automaticamente dal ${ultima}: <b>${id}</b>`
+  ]).first('id');
+  return evento ? ultima : null;
+}
+
 async function apriPeriodoRiattivazione(trx, cliente, data) {
   const periodi = trx('clienti_periodi_attivita').where({ cliente_id: cliente.id });
   if (cliente.data_cessazione && !await periodi.first('id')) {
@@ -207,6 +221,7 @@ module.exports = {
       const periodi = await knex('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id');
       cliente.periodi_attivita = periodi.map(({ data_inizio, data_fine }) => ({ data_inizio, data_fine }));
       cliente.data_inizio_attivita = periodi[0]?.data_inizio || '';
+      cliente.data_ultima_ripresa_servizio = await ultimaRipresaServizio(id, periodi);
       const assegnazioni = await knex('chiavi_assegnazioni')
         .leftJoin('dipendenti', 'chiavi_assegnazioni.dipendente_id', 'dipendenti.id')
         .where('chiavi_assegnazioni.cliente_id', id)

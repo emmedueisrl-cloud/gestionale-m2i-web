@@ -62,6 +62,10 @@ function cookieOptions() {
   };
 }
 
+function accountInfo({ id, email, role, accesso_gestionale }) {
+  return { id, email, role, accesso_gestionale: role === 'contabilita' && Boolean(accesso_gestionale) };
+}
+
 function createAuth(knex) {
   const router = express.Router();
   const attempts = new Map();
@@ -73,8 +77,13 @@ function createAuth(knex) {
         table.string('email', 254).notNullable().unique();
         table.text('password_hash').notNullable();
         table.string('role', 20).notNullable().defaultTo('user');
+        table.boolean('accesso_gestionale').notNullable().defaultTo(false);
         table.boolean('active').notNullable().defaultTo(true);
         table.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+      });
+    } else if (!await knex.schema.hasColumn('auth_users', 'accesso_gestionale')) {
+      await knex.schema.alterTable('auth_users', table => {
+        table.boolean('accesso_gestionale').notNullable().defaultTo(false);
       });
     }
     if (!await knex.schema.hasTable('auth_sessions')) {
@@ -110,9 +119,9 @@ function createAuth(knex) {
       .where('s.token_hash', tokenHash(token))
       .andWhere('s.expires_at', '>', Date.now())
       .andWhere('u.active', 1)
-      .select('u.id', 'u.email', 'u.role')
+      .select('u.id', 'u.email', 'u.role', 'u.accesso_gestionale')
       .first();
-    return row || null;
+    return row ? accountInfo(row) : null;
   }
 
   async function requireAuth(req, res, next) {
@@ -157,7 +166,7 @@ function createAuth(knex) {
       await knex('auth_sessions').where('expires_at', '<=', Date.now()).del();
       await knex('auth_sessions').insert({ token_hash: tokenHash(token), user_id: user.id, expires_at: Date.now() + SESSION_MS });
       res.cookie(COOKIE, token, cookieOptions());
-      res.json({ id: user.id, email: user.email, role: user.role });
+      res.json(accountInfo(user));
     } catch (error) { next(error); }
   });
 
@@ -174,23 +183,41 @@ function createAuth(knex) {
 
   router.get('/users', requireAuth, requireAdmin, async (req, res, next) => {
     try {
-      res.json(await knex('auth_users').select('id', 'email', 'role', 'active', 'created_at').orderBy('email'));
+      const users = await knex('auth_users').select('id', 'email', 'role', 'active', 'created_at', 'accesso_gestionale').orderBy('email');
+      res.json(users.map(user => ({ ...accountInfo(user), active: user.active, created_at: user.created_at })));
     } catch (error) { next(error); }
   });
 
   router.post('/users', requireAuth, requireAdmin, async (req, res, next) => {
     try {
       const email = normalizeEmail(req.body?.email);
-      const password_hash = await hashPassword(req.body?.password);
       const role = ['admin', 'user', 'contabilita'].includes(req.body?.role) ? req.body.role : 'user';
+      const { accesso_gestionale = false } = req.body;
+      if (typeof accesso_gestionale !== 'boolean' || (accesso_gestionale && role !== 'contabilita')) {
+        return res.status(400).json({ error: 'Accesso al Gestionale non valido per questo account.' });
+      }
+      const password_hash = await hashPassword(req.body?.password);
       if (await knex('auth_users').where({ email }).first()) return res.status(409).json({ error: 'Account già presente.' });
-      const [id] = await knex('auth_users').insert({ email, password_hash, role, active: true });
-      res.status(201).json({ id, email, role });
+      const [id] = await knex('auth_users').insert({ email, password_hash, role, active: true, accesso_gestionale });
+      res.status(201).json(accountInfo({ id, email, role, accesso_gestionale }));
     } catch (error) {
       if (error.message.includes('UNIQUE')) return res.status(409).json({ error: 'Account già presente.' });
       if (error.message.includes('password') || error.message.includes('e-mail')) return res.status(400).json({ error: error.message });
       next(error);
     }
+  });
+
+  router.patch('/users/:id/accesso-gestionale', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      const accesso_gestionale = req.body?.accesso_gestionale;
+      if (!Number.isSafeInteger(id) || id < 1 || typeof accesso_gestionale !== 'boolean') {
+        return res.status(400).json({ error: 'Dati non validi.' });
+      }
+      const changed = await knex('auth_users').where({ id, role: 'contabilita' }).update({ accesso_gestionale });
+      if (!changed) return res.status(404).json({ error: 'Account Contabilità non trovato.' });
+      res.status(204).end();
+    } catch (error) { next(error); }
   });
 
   router.put('/users/:id/password', requireAuth, requireAdmin, async (req, res, next) => {

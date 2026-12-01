@@ -216,7 +216,7 @@ app.patch('/api/public/appuntamenti/:token/:id/tag-commerciale', async (req, res
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.use('/api', auth.requireAuth);
-// L'account amministrativo non accede alle altre API, neppure digitando URL diretti.
+const soloContabilita = user => user.role === 'contabilita' && !user.accesso_gestionale;
 app.use('/api', (req, res, next) => {
   const payrollAccess = (req.method === 'GET' && req.path === '/buste-paga/mese') ||
     (req.method === 'POST' && ['/buste-paga/upload', '/buste-paga/conferma'].includes(req.path)) ||
@@ -225,7 +225,7 @@ app.use('/api', (req, res, next) => {
   const extraInvoiceAccess =
     (req.method === 'GET' && (/^\/servizi-extra\/\d{4}\/\d{1,2}\/(gruppi|fatture-aruba)$/.test(req.path) || req.path === '/servizi-extra-note-credito-aruba')) ||
     (req.method === 'POST' && /^\/servizi-extra\/gruppi\/[^/]+\/(inviata|collega-fattura|nota-credito|rifattura|separa-fattura)$/.test(req.path));
-  if (req.authUser.role === 'contabilita' && !req.path.startsWith('/contabilita/') && !payrollAccess && !extraInvoiceAccess) {
+  if (soloContabilita(req.authUser) && !req.path.startsWith('/contabilita/') && !payrollAccess && !extraInvoiceAccess) {
     return res.status(403).json({ error: 'Accesso limitato alla sezione amministrativa.' });
   }
   next();
@@ -258,7 +258,7 @@ app.post('/api/marketing-notifiche/:id/letto', async (req, res) => {
   } catch { res.status(500).json({ error: 'Impossibile confermare la lettura dell’avviso.' }); }
 });
 app.use('/uploads', auth.requireAuth, (req, res, next) => {
-  if (req.authUser.role === 'contabilita') return res.status(403).send('Accesso non consentito.');
+  if (soloContabilita(req.authUser)) return res.status(403).send('Accesso non consentito.');
   next();
 }, express.static(baseUploadPath));
 

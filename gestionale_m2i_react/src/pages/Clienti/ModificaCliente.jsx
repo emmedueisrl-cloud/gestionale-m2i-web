@@ -19,6 +19,7 @@ function ModificaCliente() {
   const [searchParams] = useSearchParams();
   const [idCliente, setIdCliente] = useState('');
   const [inizioCaricato, setInizioCaricato] = useState('');
+  const [ultimaRipresa, setUltimaRipresa] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [modalState, setModalState] = useState({ isOpen: false, type: '', message: '' });
@@ -110,6 +111,7 @@ function ModificaCliente() {
   }, [searchParams]);
 
   const handleCaricaDati = async (id) => {
+    setUltimaRipresa('');
     if (!id) {
       setDati({ id: '', ragioneSociale: '', tipoCliente: 'PARTITA_IVA', nomeAttivita: '', partitaIva: '', codiceFiscale: '', indirizzoSede: '', cap: '', citta: '', provincia: '', pec: '', sdi: '', titolare: '', telefonoTitolare: '', referente: '', telefoni: [{ numero: '', referente: '' }], sediOperative: [''], email: '', emailSecondaria: '', banca: '', iban: '', condizioniPagamento: '', note: '', noteFisseElaborato: '', causaleFattura: 'SERVIZIO DI PULIZIA', possessoChiavi: 'NO', copie: 0, inPossessoDi: '', noteChiavi: '', operatore: '', dataInizioAttivita: '' });
       setFotoEsistenti([]);
@@ -126,6 +128,7 @@ function ModificaCliente() {
       ]);
       if (datiCliente) {
         setInizioCaricato(datiCliente.data_inizio_attivita || '');
+        setUltimaRipresa(datiCliente.data_ultima_ripresa_servizio || '');
         let parsedSedi = [''];
         if (datiCliente.sede_operativa) {
           if (datiCliente.sede_operativa.includes('|')) {
@@ -492,10 +495,17 @@ function ModificaCliente() {
               <input type="text" name="commerciale" value={dati.commerciale} onChange={handleChange} className="w-full p-2.5 bg-slate-900/80 border border-emerald-500/30 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-slate-100" placeholder="Digita a mano..." />
             </div>
           </div>
-          <div className="mb-6 max-w-sm">
-            <label htmlFor="dataInizioAttivita" className="block text-sm font-medium text-slate-200 mb-1">Inizio del primo periodo registrato</label>
-            <input id="dataInizioAttivita" type="date" name="dataInizioAttivita" value={dati.dataInizioAttivita || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-900/80 border border-slate-600 rounded-lg text-slate-100" />
-            <p className="mt-1 text-xs text-slate-400">I clienti storici senza decorrenza restano invariati finché non scegli una data. Non puoi escludere un mese già blindato.</p>
+          <div className="mb-6 grid max-w-3xl grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6">
+            <div>
+              <label htmlFor="dataInizioAttivita" className="block text-sm font-medium text-slate-200 mb-1">Inizio del primo periodo registrato</label>
+              <input id="dataInizioAttivita" type="date" name="dataInizioAttivita" value={dati.dataInizioAttivita || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-900/80 border border-slate-600 rounded-lg text-slate-100" />
+              <p className="mt-1 text-xs text-slate-400">I clienti storici senza decorrenza restano invariati finché non scegli una data. Non puoi escludere un mese già blindato.</p>
+            </div>
+            <div>
+              <label htmlFor="ultimaRipresaServizio" className="block text-sm font-medium text-slate-200 mb-1">Ultima ripresa servizio</label>
+              <input id="ultimaRipresaServizio" type="text" readOnly value={ultimaRipresa.split('-').reverse().join('/')}
+                placeholder="Nessuna ripresa registrata" className="w-full rounded-lg border border-slate-600 bg-slate-900/50 p-2.5 text-slate-200 placeholder:text-slate-400" />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

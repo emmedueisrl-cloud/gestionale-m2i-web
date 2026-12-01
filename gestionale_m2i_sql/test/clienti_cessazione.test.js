@@ -64,8 +64,10 @@ test('cessazione e riattivazione conservano i mesi inattivi anche dopo più cicl
   assert.equal(await visible('C_DATE', 8), false);
   assert.equal(await visible('C_DATE', 9), true);
   await clienti.cessaCliente('C_DATE', '2026-09-20');
+  assert.equal((await clienti.recuperaDatiCompletiCliente('C_DATE')).data_ultima_ripresa_servizio, '2026-09-10');
   assert.equal(await visible('C_DATE', 10), false);
   await clienti.riattivaCliente('C_DATE', '2026-10-01');
+  assert.equal((await clienti.recuperaDatiCompletiCliente('C_DATE')).data_ultima_ripresa_servizio, '2026-10-01');
   assert.equal(await visible('C_DATE', 8), false);
   assert.equal(await visible('C_DATE', 10), true);
   assert.deepEqual((await knex('clienti_periodi_attivita').where({ cliente_id: 'C_DATE' }).orderBy('id'))
@@ -89,6 +91,7 @@ test('una riattivazione futura è visibile solo negli elaborati e nei menu del p
     partita_iva: 'TEST-PROGRAMMATO' });
   await clienti.cessaCliente('C_PROGRAMMATO', '2026-07-15');
   await clienti.riattivaCliente('C_PROGRAMMATO', '2100-01-10');
+  assert.equal((await clienti.recuperaDatiCompletiCliente('C_PROGRAMMATO')).data_ultima_ripresa_servizio, null);
   const programmato = await knex('clienti').where({ id: 'C_PROGRAMMATO' }).first();
   assert.equal(programmato.attivo, 'Cessato');
   assert.equal(programmato.data_riattivazione_programmata, '2100-01-10');
@@ -142,6 +145,7 @@ test('una riattivazione errata può essere corretta ripristinando una cessazione
   await clienti.cessaCliente('C_CORRECT', '2026-07-15');
   await clienti.riattivaCliente('C_CORRECT', '2026-10-06');
   await clienti.cessaCliente('C_CORRECT', '2026-07-15');
+  assert.equal((await clienti.recuperaDatiCompletiCliente('C_CORRECT')).data_ultima_ripresa_servizio, null);
   assert.deepEqual((await knex('clienti_periodi_attivita').where({ cliente_id: 'C_CORRECT' }).orderBy('id'))
     .map(({ data_inizio, data_fine }) => [data_inizio, data_fine]), [[null, '2026-07-15']]);
   assert.equal(await visible('C_CORRECT', 7), true);
@@ -185,6 +189,7 @@ test('non riattiva retroattivamente in un mese chiuso senza il cliente', async (
 test('un nuovo cliente decorre dalla data scelta e può essere retrodatato finché non è blindato', async () => {
   const id = await clienti.salvaCliente({ ragioneSociale: 'Cliente nuovo', partitaIva: 'TEST-NEW', dataInizioAttivita: '2026-10-06' });
   assert.equal(id, 'C_NEW');
+  assert.equal((await clienti.recuperaDatiCompletiCliente(id)).data_ultima_ripresa_servizio, null);
   assert.equal((await knex('clienti_periodi_attivita').where({ cliente_id: id }).first()).data_inizio, '2026-10-06');
   assert.equal(await visible(id, 9), false);
   assert.equal(await visible(id, 10), true);
@@ -215,6 +220,7 @@ for (const storicoCompleto of [true, false]) {
     const dati = await clienti.recuperaDatiCompletiCliente(id);
     assert.equal(dati.attivo, 'SI');
     assert.equal(dati.data_inizio_attivita, periodiAttesi[0].data_inizio);
+    assert.equal(dati.data_ultima_ripresa_servizio, ripresa.data_inizio);
     await clienti.aggiornaDatiCliente({ ...cliente, telefono: '061234567',
       dataInizioAttivita: dati.data_inizio_attivita });
     await assert.rejects(() => clienti.aggiornaDatiCliente({ ...cliente, telefono: '000',

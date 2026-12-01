@@ -29,11 +29,21 @@ function PasswordInput({ value, onChange, placeholder, autoComplete, ...props })
   </div>;
 }
 
+function AccessoGestionale({ checked, onChange, disabled, email }) {
+  return <label className="inline-flex items-center gap-2 text-sm text-slate-200">
+    <input type="checkbox" className="h-4 w-4 accent-indigo-500" checked={checked} disabled={disabled}
+      onChange={event => onChange(event.target.checked)} />
+    <span>Accesso al Gestionale come Utente{email && <span className="sr-only"> per {email}</span>}</span>
+  </label>;
+}
+
 export default function Utenti() {
   const navigate = useNavigate();
   const [me, setMe] = useState(null);
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({ email: '', password: '', role: 'user' });
+  const [accessoNuovoAccount, setAccessoNuovoAccount] = useState(false);
+  const [salvataggioAccount, setSalvataggioAccount] = useState(false);
   const [resetId, setResetId] = useState(null);
   const [resetPassword, setResetPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
@@ -56,15 +66,31 @@ export default function Utenti() {
     try { await action(); } catch (err) { setError(err.message); }
   };
 
+  const salvaAccount = async action => {
+    if (salvataggioAccount) return;
+    setSalvataggioAccount(true);
+    try { await run(action); } finally { setSalvataggioAccount(false); }
+  };
+
   const createUser = event => {
     event.preventDefault();
-    run(async () => {
-      await authRequest('/users', { method: 'POST', body: JSON.stringify(form) });
+    salvaAccount(async () => {
+      const account = form.role === 'contabilita' ? { ...form, accesso_gestionale: accessoNuovoAccount } : form;
+      await authRequest('/users', { method: 'POST', body: JSON.stringify(account) });
       setForm({ email: '', password: '', role: 'user' });
+      setAccessoNuovoAccount(false);
       await refresh();
       setMessage('Account creato. Comunica la password alla persona interessata tramite un canale riservato.');
     });
   };
+
+  const aggiornaAccessoGestionale = (user, abilitato) => salvaAccount(async () => {
+    await authRequest(`/users/${user.id}/accesso-gestionale`, {
+      method: 'PATCH', body: JSON.stringify({ accesso_gestionale: abilitato })
+    });
+    setUsers(current => current.map(account => account.id === user.id ? { ...account, accesso_gestionale: abilitato } : account));
+    setMessage(`Accesso al Gestionale ${abilitato ? 'abilitato' : 'disabilitato'} per ${user.email}.`);
+  });
 
   const resetUserPassword = event => {
     event.preventDefault();
@@ -121,10 +147,12 @@ export default function Utenti() {
           <PasswordInput autoComplete="new-password" minLength={12} placeholder="Password iniziale (almeno 12 caratteri)" value={form.password}
             onChange={e => setForm({ ...form, password: e.target.value })} />
           <select className="w-full rounded bg-slate-800 p-2" value={form.role}
-            onChange={e => setForm({ ...form, role: e.target.value })}>
+            onChange={e => { setForm({ ...form, role: e.target.value }); setAccessoNuovoAccount(false); }}>
             <option value="user">Utente</option><option value="contabilita">Contabilità (fatture e pagamenti)</option><option value="admin">Amministratore</option>
           </select>
-          <button className="rounded bg-indigo-600 px-4 py-2" type="submit">Crea account</button>
+          {form.role === 'contabilita' && <div><AccessoGestionale checked={accessoNuovoAccount}
+            onChange={setAccessoNuovoAccount} disabled={salvataggioAccount} /></div>}
+          <button className="rounded bg-indigo-600 px-4 py-2 disabled:opacity-50" disabled={salvataggioAccount} type="submit">Crea account</button>
         </form>
 
         <section className="space-y-3 border-t border-slate-700 pt-6">
@@ -132,6 +160,8 @@ export default function Utenti() {
           {users.map(user => <div key={user.id} className="flex flex-wrap items-center gap-3 border-b border-slate-700 py-2">
             <span className="min-w-52 flex-1 break-all">{user.email}</span>
             <span>{user.role === 'admin' ? 'Amministratore' : user.role === 'contabilita' ? 'Contabilità' : 'Utente'} · {user.active ? 'Attivo' : 'Disattivato'}</span>
+            {user.role === 'contabilita' && <AccessoGestionale checked={Boolean(user.accesso_gestionale)} email={user.email}
+              onChange={abilitato => aggiornaAccessoGestionale(user, abilitato)} disabled={salvataggioAccount} />}
             <button className="rounded bg-slate-700 px-3 py-1" type="button" onClick={() => {
               setResetId(user.id); setResetPassword('');
             }}>Reimposta password</button>

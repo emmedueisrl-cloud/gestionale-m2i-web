@@ -30,10 +30,10 @@ const AppShell = ({ area, currentUser }) => {
               <Menu className="w-5 h-5" />
             </button>
             
-            {isAccounting ? currentUser?.role !== 'contabilita' && (
+            {isAccounting ? (currentUser?.role !== 'contabilita' || currentUser.accesso_gestionale) && (
               <button type="button" onClick={() => navigate('/admin/dashboard')}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-800 shadow-sm hover:bg-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700">
-                Torna a gestionale
+                {currentUser?.role === 'contabilita' ? 'Vai al Gestionale' : 'Torna a gestionale'}
               </button>
             ) : !location.pathname.includes('/dashboard') && location.pathname !== '/admin' && (
               <button 
