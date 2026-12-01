@@ -92,6 +92,19 @@ async function meseBlindatoCliente(trx, id) {
   return trx('dettaglio_mesi_chiusi_clienti').where({ cliente_id: id }).first();
 }
 
+async function apriPeriodoRiattivazione(trx, cliente, data) {
+  const periodi = trx('clienti_periodi_attivita').where({ cliente_id: cliente.id });
+  if (cliente.data_cessazione && !await periodi.first('id')) {
+    await trx('clienti_periodi_attivita').insert({
+      cliente_id: cliente.id, data_inizio: null, data_fine: cliente.data_cessazione
+    });
+  }
+  await trx('clienti_periodi_attivita').insert({ cliente_id: cliente.id, data_inizio: data, data_fine: null });
+  await trx('clienti').where({ id: cliente.id }).update({
+    attivo: 'SI', data_cessazione: null, data_riattivazione_programmata: null
+  });
+}
+
 async function chiudiPeriodoAttivo(trx, cliente, data) {
   const periodi = await trx('clienti_periodi_attivita').where({ cliente_id: cliente.id }).orderBy('id');
   const aperto = periodi.find(periodo => !periodo.data_fine);
@@ -191,8 +204,9 @@ module.exports = {
       }
     }
     if (cliente) {
-      const primoPeriodo = await knex('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id').first();
-      cliente.data_inizio_attivita = primoPeriodo?.data_inizio || '';
+      const periodi = await knex('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id');
+      cliente.periodi_attivita = periodi.map(({ data_inizio, data_fine }) => ({ data_inizio, data_fine }));
+      cliente.data_inizio_attivita = periodi[0]?.data_inizio || '';
       const assegnazioni = await knex('chiavi_assegnazioni')
         .leftJoin('dipendenti', 'chiavi_assegnazioni.dipendente_id', 'dipendenti.id')
         .where('chiavi_assegnazioni.cliente_id', id)
@@ -384,9 +398,7 @@ module.exports = {
       if (programmata) {
         await trx('clienti').where({ id }).update({ data_riattivazione_programmata: data });
       } else {
-        await trx('clienti_periodi_attivita').insert({ cliente_id: id, data_inizio: data, data_fine: null });
-        await trx('clienti').where({ id }).update({ attivo: 'SI', data_cessazione: null,
-          data_riattivazione_programmata: null });
+        await apriPeriodoRiattivazione(trx, cliente, data);
       }
       await trx('log_attivita').insert({
         categoria: 'Clienti', icona: '✅', colore: '#10b981',
@@ -422,10 +434,7 @@ module.exports = {
         const attuale = await trx('clienti').where({ id: cliente.id }).first();
         if (attuale?.attivo !== 'Cessato' || !attuale.data_riattivazione_programmata ||
             attuale.data_riattivazione_programmata > oggi || attuale.cestinato) return;
-        await trx('clienti_periodi_attivita').insert({ cliente_id: cliente.id,
-          data_inizio: attuale.data_riattivazione_programmata, data_fine: null });
-        await trx('clienti').where({ id: cliente.id }).update({ attivo: 'SI', data_cessazione: null,
-          data_riattivazione_programmata: null });
+        await apriPeriodoRiattivazione(trx, attuale, attuale.data_riattivazione_programmata);
         await trx('log_attivita').insert({ categoria: 'Clienti', icona: '✅', colore: '#10b981',
           descrizione: `Cliente riattivato automaticamente dal ${attuale.data_riattivazione_programmata}: <b>${cliente.id}</b>`,
           eseguito_da: 'LocalServer' });
@@ -566,7 +575,6 @@ module.exports = {
     if (!currentState) throw new Error('Cliente non trovato.');
     const outbound = await validaOutbound(getVal(dati, "operatore"), currentState?.operatore);
     const inizioRichiesto = getVal(dati, 'dataInizioAttivita');
-    const dataInizioAttivita = inizioRichiesto ? validaDataInizio(inizioRichiesto) : null;
     let newStato = currentState.attivo;
     if (isBozza) {
       newStato = 'Bozza';
@@ -576,12 +584,13 @@ module.exports = {
 
     try {
       await knex.transaction(async trx => {
-        if (inizioRichiesto === '') {
-          const primoPeriodo = await trx('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id').first();
-          if (primoPeriodo?.data_inizio) throw new Error('La data di inizio attività non può essere svuotata.');
+        const primoPeriodo = inizioRichiesto == null ? null
+          : await trx('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id').first();
+        if (inizioRichiesto === '' && primoPeriodo?.data_inizio) {
+          throw new Error('La data di inizio attività non può essere svuotata.');
         }
-        if (dataInizioAttivita) {
-          const primoPeriodo = await trx('clienti_periodi_attivita').where({ cliente_id: id }).orderBy('id').first();
+        if (inizioRichiesto && inizioRichiesto !== primoPeriodo?.data_inizio) {
+          const dataInizioAttivita = validaDataInizio(inizioRichiesto);
           if (primoPeriodo?.data_fine && dataInizioAttivita > primoPeriodo.data_fine) {
             throw new Error('La data di inizio non può essere successiva alla cessazione del primo periodo.');
           }

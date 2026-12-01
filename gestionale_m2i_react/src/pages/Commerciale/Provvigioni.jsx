@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Printer, Search, UserRound } from 'lucide-react';
 import { calcolaProvvigioni } from '../../api/commerciale';
 
@@ -25,6 +25,7 @@ export default function Provvigioni() {
   const [espansi, setEspansi] = useState(new Set());
   const [isLoading, setIsLoading] = useState(false);
   const [erroreCaricamento, setErroreCaricamento] = useState('');
+  const [stampaAperta, setStampaAperta] = useState(false);
 
   useEffect(() => {
     let richiestaAttiva = true;
@@ -95,18 +96,17 @@ export default function Provvigioni() {
           <FiltroSelect etichetta="Anno" valore={anno} onChange={setAnno} larghezza="w-28">
             {anniDisponibili.map((valore) => <option key={valore} value={valore}>{valore}</option>)}
           </FiltroSelect>
-          <a
-            href={`${import.meta.env.VITE_API_URL || ''}/api/contabilita/pdf/provvigioni/${anno}/${mese}`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-800"
+          <button type="button" aria-haspopup="dialog" disabled={isLoading || !operatori.length}
+            onClick={() => setStampaAperta(true)}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-800 disabled:opacity-50"
           >
             <Printer className="h-4 w-4" />
             Stampa riepilogo
-          </a>
+          </button>
         </div>
       </div>
 
+      {stampaAperta && <SelezioneStampa mese={mese} anno={anno} operatori={operatori} onClose={() => setStampaAperta(false)} />}
       <div className="flex flex-wrap gap-4 mb-5">
         <Riepilogo etichetta="Totale provvigioni del mese" valore={euro.format(totaleMese)} evidenza />
         <Riepilogo etichetta="Provvigioni erogate nel mese" valore={provvigioniErogate} />
@@ -197,6 +197,86 @@ export default function Provvigioni() {
       </div>
     </div>
   );
+}
+
+function SelezioneStampa({ mese, anno, operatori, onClose }) {
+  const dialog = useRef(null);
+  const richiesta = useRef(null);
+  const [selezionati, setSelezionati] = useState([]);
+  const [inCorso, setInCorso] = useState(false);
+  const [errore, setErrore] = useState('');
+
+  useEffect(() => {
+    const elemento = dialog.current;
+    elemento.showModal();
+    return () => {
+      richiesta.current?.abort();
+      elemento.close();
+    };
+  }, []);
+
+  async function stampa(event) {
+    event.preventDefault();
+    if (!selezionati.length || richiesta.current) return;
+    const controller = new AbortController();
+    richiesta.current = controller;
+    setInCorso(true);
+    setErrore('');
+    try {
+      const risposta = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/contabilita/pdf/provvigioni/${anno}/${mese}`, {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operatori: selezionati }), signal: controller.signal
+      });
+      if (!risposta.ok) throw new Error(await risposta.text() || 'Impossibile generare il PDF.');
+      if (!risposta.headers.get('content-type')?.includes('application/pdf')) throw new Error('Il PDF non è disponibile. Aggiorna la pagina e riprova.');
+      const pdf = await risposta.blob();
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(pdf);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Riepilogo_Provvigioni_${mese}_${anno}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      onClose();
+    } catch (error) {
+      if (!controller.signal.aborted) setErrore(error.message);
+    } finally {
+      richiesta.current = null;
+      if (!controller.signal.aborted) setInCorso(false);
+    }
+  }
+
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); onClose(); }}
+    aria-labelledby="titolo-stampa-provvigioni" className="m-auto w-[min(94vw,30rem)] rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-black/60">
+    <form onSubmit={stampa} className="flex max-h-[85dvh] flex-col">
+      <header className="px-5 pt-5">
+        <h2 id="titolo-stampa-provvigioni" className="text-xl font-bold">Dipendenti da stampare</h2>
+        <p className="mt-1 text-sm text-slate-600">Provvigioni di {MESI[mese - 1]} {anno}</p>
+        <div className="my-3 flex flex-wrap gap-4 text-sm font-semibold text-indigo-700">
+          <button type="button" disabled={inCorso || selezionati.length === operatori.length} onClick={() => setSelezionati(operatori.map(voce => voce.operatore))} className="hover:underline disabled:text-slate-400">Seleziona tutti</button>
+          <button type="button" disabled={inCorso || !selezionati.length} onClick={() => setSelezionati([])} className="hover:underline disabled:text-slate-400">Deseleziona tutti</button>
+        </div>
+      </header>
+      <div className="min-h-0 overflow-y-auto border-y border-slate-200">
+        {operatori.map(({ operatore }) => <label key={operatore} className="flex cursor-pointer items-center gap-3 px-5 py-3 hover:bg-slate-50">
+          <input type="checkbox" checked={selezionati.includes(operatore)} disabled={inCorso} className="size-4 accent-indigo-700"
+            onChange={event => {
+              const spuntato = event.target.checked;
+              setSelezionati(attuali => spuntato ? [...attuali, operatore] : attuali.filter(nome => nome !== operatore));
+            }} />
+          {operatore}
+        </label>)}
+      </div>
+      {errore && <p role="alert" className="px-5 pt-3 text-sm text-red-700">{errore}</p>}
+      <footer className="flex flex-wrap items-center justify-end gap-3 p-4">
+        <span aria-live="polite" className="mr-auto text-sm text-slate-600">Selezionati {selezionati.length} di {operatori.length}</span>
+        <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold">Annulla</button>
+        <button type="submit" disabled={!selezionati.length || inCorso} className="rounded-lg bg-indigo-700 px-4 py-2 font-bold text-white disabled:opacity-50">{inCorso ? 'Preparazione…' : 'Stampa PDF'}</button>
+      </footer>
+    </form>
+  </dialog>;
 }
 
 function FiltroSelect({ etichetta, valore, onChange, larghezza, children }) {

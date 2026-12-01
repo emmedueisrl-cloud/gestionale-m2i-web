@@ -114,6 +114,8 @@ export default function SchedaCliente() {
   const telefoni = data.telefono ? data.telefono.split(',').map(s => s.trim()).filter(Boolean) : [];
   const fotoServizio = Array.isArray(data.foto_servizio) ? data.foto_servizio : [];
   const sedi = sediOperative(data.sede_operativa);
+  const periodi = data.periodi_attivita || [];
+  const periodoAttivo = periodi.find(periodo => !periodo.data_fine);
 
   return (
     <div className="p-6 w-full pb-12">
@@ -165,6 +167,7 @@ export default function SchedaCliente() {
             <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-widest ${data.attivo === 'SI' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-500/20 text-slate-400 border border-slate-500/30'}`}>
               {data.attivo === 'SI' ? 'ATTIVO' : data.attivo === 'Bozza' ? 'BOZZA' : data.attivo === 'Cessato' ? 'CESSATO' : 'NON ATTIVO'}
             </span>
+            {data.attivo === 'SI' && periodoAttivo?.data_inizio && <span className="mt-2 text-xs text-slate-300">Attivo dal {formattaData(periodoAttivo.data_inizio)}</span>}
             {data.data_cessazione && <span className="mt-2 text-xs text-slate-400">Dal {formattaData(data.data_cessazione)}</span>}
             {data.data_riattivazione_programmata && <span className="mt-2 text-center text-xs font-semibold text-amber-300">
               Riattivazione prevista il {formattaData(data.data_riattivazione_programmata)}
@@ -174,9 +177,19 @@ export default function SchedaCliente() {
       </div>
 
       <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <CampoScheda etichetta="Data inizio attività" valore={formattaData(data.data_inizio_attivita)} />
+        <CampoScheda etichetta="Inizio del primo periodo registrato" valore={data.data_inizio_attivita ? formattaData(data.data_inizio_attivita) : 'Data non disponibile'} />
         <CampoScheda etichetta="Codice cliente" valore={data.id} />
       </div>
+
+      {periodi.length > 1 && <section className="mb-8 rounded-2xl border border-slate-700 bg-slate-800 p-5">
+        <h2 className="mb-3 text-lg font-bold text-slate-100">Storico attività</h2>
+        <ol className="divide-y divide-slate-700">
+          {periodi.slice().reverse().map((periodo, indice) => <li key={indice} className="py-2 text-sm text-slate-200">
+            {periodo.data_inizio ? `Dal ${formattaData(periodo.data_inizio)}` : 'Data di inizio non disponibile'}
+            {periodo.data_fine ? ` · Cessato il ${formattaData(periodo.data_fine)}` : ' · In corso'}
+          </li>)}
+        </ol>
+      </section>}
 
       <section className="mb-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100">
         <div><h2 className="text-lg font-bold">Contratto d’appalto</h2>

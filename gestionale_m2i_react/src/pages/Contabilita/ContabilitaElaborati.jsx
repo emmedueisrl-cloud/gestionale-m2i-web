@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { contabilitaPeriod, workflowRequest } from '../../api/workflowElaborati';
 import TabellaFatture from './TabellaFatture';
+import ClientiInPreparazione from './ClientiInPreparazione';
 import ScorporaImportoModal from './ScorporaImportoModal';
 import RipulisciCaricamentiFattura from './RipulisciCaricamentiFattura';
 import TabellaPagamenti from './TabellaPagamenti';
@@ -36,7 +37,14 @@ export default function ContabilitaElaborati({ tipo }) {
   const [gruppiExtra, setGruppiExtra] = useState([]);
   const [tuttiGruppiExtra, setTuttiGruppiExtra] = useState([]);
   const [buste, setBuste] = useState([]);
-  const [mancanti, setMancanti] = useState(0);
+  const periodo = `${tipo}-${anno}-${mese}`;
+  const [conteggio, setConteggio] = useState(null);
+  const versioneConteggio = useRef(0);
+  const mancanti = conteggio?.periodo === periodo ? conteggio.valore : null;
+  const aggiornaConteggio = useCallback(valore => {
+    versioneConteggio.current += 1;
+    setConteggio({ periodo, valore });
+  }, [periodo]);
   const [sezioneAttiva, setSezioneAttiva] = useState(0);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(null);
@@ -71,6 +79,7 @@ export default function ContabilitaElaborati({ tipo }) {
   const selectSection = index => { setSezioneAttiva(index); setMessage(null); setError(''); };
 
   const load = useCallback(async () => {
+    const versione = ++versioneConteggio.current;
     setError('');
     try {
       const [accountingRows, missing, payroll, extraGroups] = await Promise.all([
@@ -82,11 +91,11 @@ export default function ContabilitaElaborati({ tipo }) {
       setRows(accountingRows);
       setGruppiExtra(extraGroups.filter(group => group.servizi?.length));
       setTuttiGruppiExtra(extraGroups);
-      setMancanti(Number(missing.mancanti) || 0);
+      if (versione === versioneConteggio.current) setConteggio({ periodo, valore: missing.mancanti });
       setBuste(payroll?.buste || []);
     }
     catch (err) { setError(err.message); }
-  }, [tipo, mese, anno]);
+  }, [tipo, mese, anno, periodo]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { setSelectedExportKeys([]); setExportOpen(false); setExportPreview(null); setXmlFiles(null); }, [tipo, mese, anno]);
 
@@ -378,10 +387,8 @@ export default function ContabilitaElaborati({ tipo }) {
       {tipo === 'cliente' ? <>
       {toolbar}
       <div aria-label="Sezione fatture" className="col-span-full flex flex-wrap items-stretch gap-5">
-        <div aria-label={mancanti === 0 ? 'Preparazione clienti completata' : `Clienti in preparazione: ${mancanti}`} className={`flex min-h-[100px] min-w-[176px] flex-col justify-start rounded-xl border px-4 py-3 shadow-sm ${mancanti === 0 ? 'border-emerald-300 bg-emerald-50' : 'border-amber-300 bg-amber-50'}`}>
-          <div className={`min-h-[36px] text-[14px] font-bold uppercase leading-tight ${mancanti === 0 ? 'text-emerald-900' : 'text-amber-900'}`}>Clienti in preparazione</div>
-          {mancanti === 0 ? <div className="flex items-start gap-2 text-[14px] font-bold text-emerald-900"><CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" /><span>Preparazione clienti completata</span></div> : <div className="text-[22px] font-bold text-slate-900">{mancanti}</div>}
-        </div>
+        <ClientiInPreparazione key={periodo} mese={mese} anno={anno} periodo={`${months[mese - 1]} ${anno}`}
+          mancanti={mancanti} euro={euro} onCount={aggiornaConteggio} />
         <button type="button" aria-pressed={sezioneAttiva === 0} onClick={() => selectSection(0)} className={`flex min-h-[100px] min-w-[176px] flex-col justify-start rounded-xl border px-4 py-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 ${gruppi[0].righe.length === 0 ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 focus-visible:outline-emerald-700' : 'border-sky-300 bg-sky-100 hover:bg-sky-200 focus-visible:outline-sky-700'} ${sezioneAttiva === 0 ? gruppi[0].righe.length === 0 ? 'ring-2 ring-emerald-600 ring-offset-2' : 'ring-2 ring-sky-600 ring-offset-2' : ''}`}>
           <div className="min-h-[36px] text-[14px] font-bold uppercase leading-tight">{gruppi[0].etichetta}</div>
           {gruppi[0].righe.length === 0 ? <div className="flex items-start gap-2 text-[14px] font-bold"><CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" /><span>Tutte le fatture elaborate</span></div> : <><div className="text-[22px] font-bold text-slate-900">{euro(totaleGruppo(gruppi[0]))}</div><div className="text-[14px] font-semibold text-sky-900">{gruppi[0].righe.length} {gruppi[0].contatore}</div></>}

@@ -292,16 +292,25 @@ async function status(tipo, mese, anno) {
   return { bloccati: locked.map(r => r.soggetto_id) };
 }
 
-async function missingCount(tipo, mese, anno) {
+async function missingCount(tipo, mese, anno, conDettaglioClienti = false) {
   const p = period(tipo, mese, anno);
   return knex.transaction(async trx => {
     const elaborato = await elaborati[p.cfg.read](p.mese, p.anno, trx);
-    if (elaborato.chiuso) return { mancanti: 0, totale: elaborato.dati.length };
+    const riepilogo = { mancanti: 0, totale: elaborato.dati.length };
+    if (tipo === 'cliente' && conDettaglioClienti) riepilogo.righe = [];
+    if (elaborato.chiuso) return riepilogo;
     const locked = new Set((await trx('righe_bloccate_elaborati')
       .where({ tipo, mese: p.mese, anno: p.anno })
       .select('soggetto_id')).map(row => String(row.soggetto_id)));
-    const mancanti = elaborato.dati.filter(row => !row.rigaBloccata && !locked.has(String(row[p.cfg.id]))).length;
-    return { mancanti, totale: elaborato.dati.length };
+    const daBlindare = elaborato.dati.filter(row => !row.rigaBloccata && !locked.has(String(row[p.cfg.id])));
+    riepilogo.mancanti = daBlindare.length;
+    if (tipo === 'cliente' && conDettaglioClienti) {
+      riepilogo.righe = daBlindare.map(({ idCliente, ragioneSociale, oreLavorate, maggiorazioni, sconti,
+        imponibile, importoIva, importoRitenuta, importoTotale }) => ({
+        idCliente, ragioneSociale, oreLavorate, maggiorazioni, sconti, imponibile, importoIva, importoRitenuta, importoTotale
+      }));
+    }
+    return riepilogo;
   });
 }
 

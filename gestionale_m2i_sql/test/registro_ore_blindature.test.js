@@ -164,15 +164,27 @@ test('clienti: blindatura senza conferma e chiusura solo con Chiudi Mese, anche 
   await knex('righe_attese_elaborati').insert({ tipo: 'cliente', mese: 12, anno: 2026, soggetto_id: f.a });
   assert.deepEqual(await workflow.status('cliente', 12, 2026), { bloccati: [] });
   const mancantiPrima = await workflow.missingCount('cliente', 12, 2026);
+  const importo = { quotazione_tipo: 'Mensile', quotazione_importo: 100, tipo_tassazione: 'IVA', percentuale_tassazione: 22 };
+  await knex('clienti').where({ id: f.a }).update(importo);
+  const dettaglioPrima = await workflow.missingCount('cliente', 12, 2026, true);
+  assert.equal(dettaglioPrima.righe.length, mancantiPrima.mancanti);
+  assert.equal(dettaglioPrima.righe.find(r => r.idCliente === f.a).importoTotale, 122);
+  assert.ok(dettaglioPrima.righe.some(r => r.idCliente === f.b));
   const locked = await workflow.lockRow('cliente', 12, 2026, f.b);
   assert.equal(locked.meseChiuso, false);
   assert.equal((await workflow.missingCount('cliente', 12, 2026)).mancanti, mancantiPrima.mancanti - 1);
+  await knex('clienti').where({ id: f.a }).update({ quotazione_importo: 200 });
+  const dettaglioDopo = await workflow.missingCount('cliente', 12, 2026, true);
+  assert.equal(dettaglioDopo.righe.length, dettaglioDopo.mancanti);
+  assert.ok(!dettaglioDopo.righe.some(r => r.idCliente === f.b));
+  assert.equal(dettaglioDopo.righe.find(r => r.idCliente === f.a).importoTotale, 244);
   assert.equal(await knex('mesi_chiusi_clienti').where({ mese: 12, anno: 2026 }).first(), undefined);
   assert.deepEqual(await workflow.status('cliente', 12, 2026), { bloccati: [f.b] });
   const current = await elaborati.ottieniElaboratoClienti(12, 2026);
   await elaborati.chiudiMeseClienti(12, 2026, current.dati);
   assert.ok(await knex('mesi_chiusi_clienti').where({ mese: 12, anno: 2026 }).first());
   assert.equal((await workflow.missingCount('cliente', 12, 2026)).mancanti, 0);
+  assert.deepEqual((await workflow.missingCount('cliente', 12, 2026, true)).righe, []);
   assert.equal((await knex('dettaglio_mesi_chiusi_clienti').where({ mese: 12, anno: 2026 })).length, current.dati.length);
 });
 

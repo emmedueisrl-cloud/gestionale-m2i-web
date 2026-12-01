@@ -505,7 +505,7 @@ app.get('/api/contabilita/dipendenti/anagrafica', handleWorkflow(async () =>
     .map(row => ({ id: row.id, nome: row.nome, cognome: row.cognome,
       nomeCompleto: `${row.cognome} ${row.nome}`, codiceFiscale: row.codice_fiscale, stato: row.stato }))));
 app.get(`/api/contabilita/${tipo}/${anno}/${mese}/mancanti`, handleWorkflow(req =>
-  workflowElaborati.missingCount(req.params.tipo, req.params.mese, req.params.anno)));
+  workflowElaborati.missingCount(req.params.tipo, req.params.mese, req.params.anno, req.query.dettaglio === '1')));
 app.get('/api/contabilita/report/costo-dipendenti/:anno/:mese', handleWorkflow(req =>
   employeeCostReport.get(req.params.mese, req.params.anno)));
 const accessoryXmlUpload = multer({ storage: multer.memoryStorage(),
@@ -1059,17 +1059,32 @@ app.get('/api/contabilita/pdf/report-dipendenti/:anno/:mese', async (req, res) =
   } catch (error) { res.status(400).send(error.message); }
 });
 
-app.get('/api/contabilita/pdf/provvigioni/:anno/:mese', async (req, res) => {
+async function stampaProvvigioni(req, res) {
   try {
     const { anno, mese } = req.params;
     workflowElaborati.period('cliente', mese, anno);
-    const operatori = await api.ottieniElaboratoProvvigioni(mese, anno);
+    let selezione;
+    if (req.method === 'POST') {
+      const nomi = req.body?.operatori;
+      if (!Array.isArray(nomi) || !nomi.length || !nomi.every(nome => typeof nome === 'string' && nome.trim())) {
+        return res.status(400).send('Seleziona almeno un dipendente da stampare.');
+      }
+      selezione = new Set(nomi.map(nome => nome.trim().toLocaleLowerCase('it-IT')));
+    }
+    let operatori = await api.ottieniElaboratoProvvigioni(mese, anno);
+    if (selezione) {
+      operatori = operatori.filter(voce => selezione.has(voce.operatore.toLocaleLowerCase('it-IT')));
+      if (operatori.length !== selezione.size) {
+        return res.status(409).send('L’elenco dei dipendenti del mese è cambiato. Aggiorna la pagina e ripeti la selezione.');
+      }
+    }
     const doc = buildReportProvvigioniOperatoriPDF(operatori, mese, anno);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="Riepilogo_Provvigioni_${mese}_${anno}.pdf"`);
     res.send(await doc.getBuffer());
   } catch (error) { res.status(400).send(error.message); }
-});
+}
+app.route('/api/contabilita/pdf/provvigioni/:anno/:mese').get(stampaProvvigioni).post(stampaProvvigioni);
 
 app.get(['/api/contabilita/pdf/:tipo/:anno/:mese', '/api/contabilita/pdf/:tipo/:anno/:mese/:id'], async (req, res) => {
   try {

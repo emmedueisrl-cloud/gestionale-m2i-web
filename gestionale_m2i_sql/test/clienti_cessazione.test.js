@@ -34,6 +34,22 @@ after(() => knex.destroy());
 const visible = async (id, mese, anno = 2026) =>
   (await elaborati.ottieniElaboratoClienti(mese, anno)).dati.some(row => row.idCliente === id);
 
+test('la riattivazione conserva una cessazione nota anche quando manca lo storico dei periodi', async () => {
+  for (const id of ['C_VECCHIO_IMMEDIATO', 'C_VECCHIO_PROGRAMMATO']) {
+    await knex('clienti').insert({ id, ragione_sociale: id, partita_iva: id, attivo: 'Cessato',
+      data_cessazione: '2002-08-31', data_riattivazione_programmata: id === 'C_VECCHIO_PROGRAMMATO' ? '2002-11-02' : null });
+  }
+  await clienti.riattivaCliente('C_VECCHIO_IMMEDIATO', '2002-11-02');
+  await clienti.attivaRiattivazioniProgrammate();
+  for (const id of ['C_VECCHIO_IMMEDIATO', 'C_VECCHIO_PROGRAMMATO']) {
+    const scheda = await clienti.recuperaDatiCompletiCliente(id);
+    assert.deepEqual(scheda.periodi_attivita, [
+      { data_inizio: null, data_fine: '2002-08-31' },
+      { data_inizio: '2002-11-02', data_fine: null }
+    ]);
+  }
+});
+
 test('cessazione e riattivazione conservano i mesi inattivi anche dopo più cicli', async () => {
   await assert.rejects(() => clienti.cessaCliente('C_DATE'), /data di cessazione valida/);
   await assert.rejects(() => clienti.cessaCliente('C_DATE', '2026-02-30'), /data di cessazione valida/);
@@ -178,6 +194,38 @@ test('un nuovo cliente decorre dalla data scelta e può essere retrodatato finch
   await assert.rejects(() => clienti.aggiornaDatiCliente({ id, ragioneSociale: 'Cliente nuovo', partitaIva: 'TEST-NEW', dataInizioAttivita: '2026-10-01' }), /mese già blindato/);
   assert.equal((await knex('clienti_periodi_attivita').where({ cliente_id: id }).first()).data_inizio, '2026-09-15');
 });
+
+for (const storicoCompleto of [true, false]) {
+  const scenario = storicoCompleto ? 'con entrambi i periodi' : 'con solo il periodo di ripresa registrato';
+  test(`dopo la riattivazione programmata salva il recapito anche con agosto blindato, ${scenario}`, async () => {
+    const id = storicoCompleto ? 'C_RIPRESA_COMPLETA' : 'C_RIPRESA_STORICA';
+    const cliente = { id, ragioneSociale: 'Cliente ripreso', partitaIva: `TEST-${id}` };
+    const primoPeriodo = { data_inizio: '2001-06-01', data_fine: '2001-09-10' };
+    const ripresa = { data_inizio: '2001-11-07', data_fine: null };
+    const periodiAttesi = storicoCompleto ? [primoPeriodo, ripresa] : [ripresa];
+    await knex('clienti').insert({ id, ragione_sociale: cliente.ragioneSociale, partita_iva: cliente.partitaIva,
+      attivo: 'Cessato', data_cessazione: storicoCompleto ? primoPeriodo.data_fine : null,
+      data_riattivazione_programmata: ripresa.data_inizio });
+    if (storicoCompleto) await knex('clienti_periodi_attivita').insert({ cliente_id: id, ...primoPeriodo });
+    const agosto = { tipo: 'cliente', soggetto_id: id, mese: 8, anno: 2001,
+      snapshot: '{"imponibile":150}', bloccata_at: '2001-09-05T12:00:00Z' };
+    await knex('righe_bloccate_elaborati').insert(agosto);
+    await clienti.attivaRiattivazioniProgrammate();
+
+    const dati = await clienti.recuperaDatiCompletiCliente(id);
+    assert.equal(dati.attivo, 'SI');
+    assert.equal(dati.data_inizio_attivita, periodiAttesi[0].data_inizio);
+    await clienti.aggiornaDatiCliente({ ...cliente, telefono: '061234567',
+      dataInizioAttivita: dati.data_inizio_attivita });
+    await assert.rejects(() => clienti.aggiornaDatiCliente({ ...cliente, telefono: '000',
+      dataInizioAttivita: '2001-09-01' }), /mese già blindato/);
+
+    const salvato = await clienti.recuperaDatiCompletiCliente(id);
+    assert.equal(salvato.telefono, '061234567');
+    assert.deepEqual(salvato.periodi_attivita.map(({ data_inizio, data_fine }) => ({ data_inizio, data_fine })), periodiAttesi);
+    assert.deepEqual(await knex('righe_bloccate_elaborati').where({ soggetto_id: id }).first(), agosto);
+  });
+}
 
 test('al riavvio ripara solo i clienti recenti privi di attività precedente', async () => {
   await knex('clienti').insert([

@@ -18,6 +18,7 @@ function ModificaCliente() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [idCliente, setIdCliente] = useState('');
+  const [inizioCaricato, setInizioCaricato] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [modalState, setModalState] = useState({ isOpen: false, type: '', message: '' });
@@ -124,6 +125,7 @@ function ModificaCliente() {
         recuperaDocumentiCliente(id)
       ]);
       if (datiCliente) {
+        setInizioCaricato(datiCliente.data_inizio_attivita || '');
         let parsedSedi = [''];
         if (datiCliente.sede_operativa) {
           if (datiCliente.sede_operativa.includes('|')) {
@@ -383,14 +385,17 @@ function ModificaCliente() {
         }
       }
 
-      const datiDaSalvare = { 
-        ...dati, 
+      const { dataInizioAttivita, ...anagrafica } = dati;
+      const datiDaSalvare = {
+        ...anagrafica,
+        ...(dataInizioAttivita !== inizioCaricato ? { dataInizioAttivita } : {}),
         sedeOperativa: dati.sediOperative ? dati.sediOperative.filter(Boolean) : [],
         fotoServizio: finalFotoUrls,
         telefono: dati.telefoni ? dati.telefoni.filter(t => t.numero).map(t => t.referente ? `${t.numero} (${t.referente})` : t.numero).join(', ') : '',
         isBozza
       };
       await salvaModificheCliente(datiDaSalvare);
+      setInizioCaricato(dataInizioAttivita);
       
       setFotoEsistenti(finalFotoUrls);
       setNuoveFoto([]);
@@ -488,7 +493,7 @@ function ModificaCliente() {
             </div>
           </div>
           <div className="mb-6 max-w-sm">
-            <label htmlFor="dataInizioAttivita" className="block text-sm font-medium text-slate-200 mb-1">Data inizio attività</label>
+            <label htmlFor="dataInizioAttivita" className="block text-sm font-medium text-slate-200 mb-1">Inizio del primo periodo registrato</label>
             <input id="dataInizioAttivita" type="date" name="dataInizioAttivita" value={dati.dataInizioAttivita || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-900/80 border border-slate-600 rounded-lg text-slate-100" />
             <p className="mt-1 text-xs text-slate-400">I clienti storici senza decorrenza restano invariati finché non scegli una data. Non puoi escludere un mese già blindato.</p>
           </div>
