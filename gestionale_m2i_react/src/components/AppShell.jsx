@@ -16,7 +16,7 @@ const AppShell = ({ area, currentUser }) => {
   return (
     <div className={`flex h-screen w-full overflow-hidden ${isAccounting ? 'bg-white text-slate-900' : 'bg-slate-900'}`}>
       <SaveConfirmation />
-      <MarketingNotifications />
+      {currentUser?.isPrimaryAccount && <MarketingNotifications />}
       <Sidebar area={area} isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
       
       <div className={`flex-1 flex flex-col h-screen transition-all duration-300 w-full ${isAccounting ? 'md:pl-56' : 'md:pl-80'}`}>

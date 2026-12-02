@@ -62,8 +62,8 @@ function cookieOptions() {
   };
 }
 
-function accountInfo({ id, email, role, accesso_gestionale }) {
-  return { id, email, role, accesso_gestionale: role === 'contabilita' && Boolean(accesso_gestionale) };
+function accountInfo({ id, email, role, accesso_gestionale, is_primary }) {
+  return { id, email, role, accesso_gestionale: role === 'contabilita' && Boolean(accesso_gestionale), isPrimaryAccount: Boolean(is_primary) };
 }
 
 function createAuth(knex) {
@@ -79,11 +79,22 @@ function createAuth(knex) {
         table.string('role', 20).notNullable().defaultTo('user');
         table.boolean('accesso_gestionale').notNullable().defaultTo(false);
         table.boolean('active').notNullable().defaultTo(true);
+        table.boolean('is_primary').notNullable().defaultTo(false);
         table.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
       });
     } else if (!await knex.schema.hasColumn('auth_users', 'accesso_gestionale')) {
       await knex.schema.alterTable('auth_users', table => {
         table.boolean('accesso_gestionale').notNullable().defaultTo(false);
+      });
+    }
+    if (!await knex.schema.hasColumn('auth_users', 'is_primary')) {
+      await knex.transaction(async trx => {
+        await trx.schema.alterTable('auth_users', table => {
+          table.boolean('is_primary').notNullable().defaultTo(false);
+        });
+        // Nei database precedenti il bootstrap creava il primo ID autoincrementale.
+        // Se è stato eliminato, nessun account creato dal gestionale eredita gli avvisi.
+        await trx('auth_users').where({ id: 1, role: 'admin' }).update({ is_primary: true });
       });
     }
     if (!await knex.schema.hasTable('auth_sessions')) {
@@ -105,6 +116,7 @@ function createAuth(knex) {
         email: normalizeEmail(email),
         password_hash: await hashPassword(password),
         role: 'admin',
+        is_primary: true,
         active: true
       });
       console.log('Account amministratore iniziale creato. Rimuovere AUTH_BOOTSTRAP_PASSWORD dalle variabili Render.');
@@ -119,7 +131,7 @@ function createAuth(knex) {
       .where('s.token_hash', tokenHash(token))
       .andWhere('s.expires_at', '>', Date.now())
       .andWhere('u.active', 1)
-      .select('u.id', 'u.email', 'u.role', 'u.accesso_gestionale')
+      .select('u.id', 'u.email', 'u.role', 'u.accesso_gestionale', 'u.is_primary')
       .first();
     return row ? accountInfo(row) : null;
   }
@@ -183,7 +195,7 @@ function createAuth(knex) {
 
   router.get('/users', requireAuth, requireAdmin, async (req, res, next) => {
     try {
-      const users = await knex('auth_users').select('id', 'email', 'role', 'active', 'created_at', 'accesso_gestionale').orderBy('email');
+      const users = await knex('auth_users').select('id', 'email', 'role', 'active', 'created_at', 'accesso_gestionale', 'is_primary').orderBy('email');
       res.json(users.map(user => ({ ...accountInfo(user), active: user.active, created_at: user.created_at })));
     } catch (error) { next(error); }
   });

@@ -246,8 +246,12 @@ app.get('/api/appuntamenti-public-link', async (req, res) => {
     res.status(500).json({ error: 'Link non disponibile.' });
   }
 });
-app.get('/api/marketing-notifiche', async (req, res) => {
+app.use('/api/marketing-notifiche', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
+  if (!req.authUser.isPrimaryAccount) return res.status(403).json({ error: 'Avvisi riservati all’account principale.' });
+  next();
+});
+app.get('/api/marketing-notifiche', async (req, res) => {
   try { res.json(await marketingNotifications.listUnread(req.authUser.id)); }
   catch { res.status(500).json({ error: 'Impossibile caricare gli avvisi Marketing.' }); }
 });

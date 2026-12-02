@@ -120,7 +120,10 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal(login.status, 200);
     const cookie = login.headers.get('set-cookie')?.split(';')[0];
     assert.ok(cookie);
-    assert.equal((await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } })).status, 200);
+    assert.equal((await login.json()).isPrimaryAccount, true);
+    const primaryMe = await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } });
+    assert.equal(primaryMe.status, 200);
+    assert.equal((await primaryMe.json()).isPrimaryAccount, true);
     const company = await fetch(`${base}/api/run`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ functionName: 'recuperaDatiAzienda', args: [] })
@@ -1051,6 +1054,26 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal(operatorLogin.status, 200);
     const operatorCookie = operatorLogin.headers.get('set-cookie')?.split(';')[0];
     assert.ok(operatorCookie);
+    const assertNoAppointmentAlerts = async headers => {
+      const me = await fetch(`${base}/api/auth/me`, { headers });
+      assert.equal(me.status, 200);
+      assert.equal((await me.json()).isPrimaryAccount, false);
+      assert.equal((await fetch(notificationUrl, { headers })).status, 403);
+      assert.equal((await fetch(`${notificationUrl}/${notificaRifissa.id}/letto`, { method: 'POST', headers })).status, 403);
+    };
+    await assertNoAppointmentAlerts({ Cookie: operatorCookie });
+    const adminCredentials = { email: 'second-admin@example.invalid', password: crypto.randomBytes(24).toString('hex') };
+    const secondAdmin = await fetch(`${base}/api/auth/users`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ ...adminCredentials, role: 'admin', isPrimaryAccount: true })
+    });
+    assert.equal(secondAdmin.status, 201);
+    const secondAdminLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(adminCredentials)
+    });
+    assert.equal(secondAdminLogin.status, 200);
+    assert.equal((await secondAdminLogin.json()).isPrimaryAccount, false);
+    await assertNoAppointmentAlerts({ Cookie: secondAdminLogin.headers.get('set-cookie').split(';')[0] });
     const accountingPassword = crypto.randomBytes(24).toString('hex');
     assert.equal((await fetch(`${base}/api/auth/users`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ email: 'accounting@example.invalid', password: accountingPassword, role: 'contabilita' }) })).status, 201);
     const accountingLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'accounting@example.invalid', password: accountingPassword }) });
@@ -1059,6 +1082,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const accountingHeaders = { Cookie: accountingCookie };
     const accountingUser = await accountingLogin.json();
     assert.equal(accountingUser.accesso_gestionale, false);
+    await assertNoAppointmentAlerts(accountingHeaders);
     for (const endpoint of [
       '/api/contabilita/cliente/2026/9',
       '/api/contabilita/cliente/2026/9/mancanti',
@@ -1161,6 +1185,9 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const abilitato = await accountingMe();
     assert.equal(abilitato.role, 'contabilita');
     assert.equal(abilitato.accesso_gestionale, true);
+    await assertNoAppointmentAlerts(accountingHeaders);
+    const primaryUnread = await fetch(notificationUrl, { headers: { Cookie: cookie } }).then(response => response.json());
+    assert.ok(primaryUnread.some(item => item.id === notificaRifissa.id), 'L’avviso deve restare da leggere per il principale');
     const clientiGestionali = await elencoClientiGestionale();
     assert.equal(clientiGestionali.status, 200);
     assert.equal((await clientiGestionali.json()).success, true);

@@ -15,7 +15,10 @@ export default function MarketingNotifications() {
     const refresh = async () => {
       try {
         const response = await fetch(API, { credentials: 'same-origin', cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (active && (response.status === 401 || response.status === 403)) setEvents([]);
+          return;
+        }
         const result = await response.json();
         if (active) setEvents(result);
       } catch { /* Il prossimo controllo riproverà. */ }
