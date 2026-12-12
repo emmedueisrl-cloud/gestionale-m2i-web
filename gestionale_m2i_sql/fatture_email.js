@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const { deliver } = require('./mail_delivery');
 const nodemailer = require('nodemailer');
 const { descrizionePredefinita } = require('./descrizioni_fatture');
 
@@ -62,20 +62,14 @@ function createInvoiceEmailService(knex, options = {}) {
     const filename = `Fattura_${String(invoice.numero_fattura).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
     const transporter = createTransport({ host: config.host, port: Number(config.port) || 465,
       secure: Boolean(config.secure), auth: { user: config.user, pass: config.pass } });
-    await transporter.sendMail({
+    return deliver(knex, input.operationId, {
+      mittente: config.user, destinatario, oggetto, corpo, id_cliente: invoice.cliente_id,
+      allegati: JSON.stringify([{ filename, url: `/api/contabilita/fatture/${invoice.id}/allegato` }])
+    }, () => transporter.sendMail({
       from: { name: config.nome_mittente || 'Gestionale M2I', address: config.user },
       to: destinatario, subject: oggetto, text: corpo,
       attachments: [{ filename, path: file, contentType: 'application/pdf' }]
-    });
-    try {
-      await knex('emails').insert({ id: `EM_INV_${crypto.randomUUID()}`, data_invio: new Date().toISOString(),
-        mittente: config.user, destinatario, oggetto, corpo, tipo: 'outgoing', stato: 'Inviata',
-        id_cliente: invoice.cliente_id, cartella: 'sent', letto: 1,
-        allegati: JSON.stringify([{ filename, url: `/api/contabilita/fatture/${invoice.id}/allegato` }]) });
-    } catch (error) {
-      console.error('Email fattura inviata, registrazione nello storico non riuscita:', error);
-    }
-    return { success: true };
+    }));
   }
 
   return { draft, send };

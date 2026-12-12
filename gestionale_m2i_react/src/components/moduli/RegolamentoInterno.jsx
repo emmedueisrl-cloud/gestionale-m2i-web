@@ -27,7 +27,7 @@ function blocks(lines) {
   return result;
 }
 
-export function dichiarazioneRegolamento(d = {}) {
+function dichiarazioneRegolamento(d = {}) {
   const nome = [d.nome, d.cognome].filter(Boolean).join(' ').trim() || '________________';
   const codiceFiscale = d.codiceFiscale || d.codice_fiscale;
   const residenza = [d.indirizzo, d.cap, d.citta, d.provincia ? `(${d.provincia})` : ''].filter(Boolean).join(', ') || '________________';

@@ -4,6 +4,22 @@ const BackupSistema = () => {
   const [isDownloading, setIsDownloading] = useState(false);
   const [isDownloadingExcel, setIsDownloadingExcel] = useState(false);
 
+  const [fullBusy, setFullBusy] = useState(false);
+  const downloadFull = async () => {
+    setFullBusy(true);
+    try {
+      const response = await fetch((import.meta.env.VITE_API_URL || '') + '/api/backup-completo', { cache: 'no-store' });
+      if (!response.ok) throw new Error(await response.text());
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'M2I_completo_' + Date.now() + '.zip';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) { alert('Backup non riuscito. ' + error.message); }
+    finally { setFullBusy(false); }
+  };
+
   const handleBackup = async (type = 'sqlite') => {
     if (type === 'excel') setIsDownloadingExcel(true);
     else setIsDownloading(true);
@@ -59,10 +75,19 @@ const BackupSistema = () => {
     <div style={styles.container}>
       <h2 style={styles.title}>Backup Dati in Locale</h2>
       <p style={styles.description}>
-        Scarica una copia completa del database attuale. Ti consigliamo di effettuare backup regolari per prevenire la perdita di dati.
+        Per il ripristino usa lo ZIP completo. Conservalo in uno spazio cifrato separato e riservato agli amministratori. Contiene dati personali e configurazioni di accesso.
       </p>
 
       <div style={styles.cardContainer}>
+        <div style={styles.card}>
+          <div style={styles.infoContainer}>
+            <h3 style={styles.cardTitle}>Backup completo (.zip)</h3>
+            <p style={styles.cardText}>Database, allegati, bozze, recuperi e impronte di controllo. Scarica quando nessuno sta modificando i documenti.</p>
+          </div>
+          <button type="button" style={styles.button} disabled={fullBusy || isDownloading || isDownloadingExcel} onClick={downloadFull}>
+            {fullBusy ? 'Preparazione in corso…' : 'Scarica backup completo'}
+          </button>
+        </div>
         {/* Card SQLite */}
         <div style={styles.card}>
           <div style={styles.iconContainer}>
@@ -70,12 +95,12 @@ const BackupSistema = () => {
           </div>
           <div style={styles.infoContainer}>
             <h3 style={styles.cardTitle}>Esporta in SQLite (.db)</h3>
-            <p style={styles.cardText}>Il file di backup originale e completo per sviluppatori.</p>
+            <p style={styles.cardText}>Solo database, senza gli allegati. Accesso riservato.</p>
           </div>
           <button 
             style={{ ...styles.button, ...(isDownloading ? styles.buttonDisabled : {}) }} 
             onClick={() => handleBackup('sqlite')} 
-            disabled={isDownloading || isDownloadingExcel}
+            disabled={fullBusy || isDownloading || isDownloadingExcel}
           >
             {isDownloading ? 'Scaricamento...' : 'Esegui Backup SQLite'}
           </button>
@@ -88,14 +113,14 @@ const BackupSistema = () => {
           </div>
           <div style={styles.infoContainer}>
             <h3 style={styles.cardTitle}>Esporta in Excel (.xlsx)</h3>
-            <p style={styles.cardText}>Apri tabelle e dati direttamente in Excel.</p>
+            <p style={styles.cardText}>Clienti, dipendenti, ore, fatture, incassi e appuntamenti. Esclude configurazioni e credenziali.</p>
           </div>
           <button 
             style={{ ...styles.button, background: '#16a34a', ...(isDownloadingExcel ? styles.buttonDisabled : {}) }} 
             onClick={() => handleBackup('excel')} 
-            disabled={isDownloading || isDownloadingExcel}
+            disabled={fullBusy || isDownloading || isDownloadingExcel}
           >
-            {isDownloadingExcel ? 'Scaricamento...' : 'Esegui Backup Excel'}
+            {isDownloadingExcel ? 'Scaricamento...' : 'Esporta dati Excel'}
           </button>
         </div>
       </div>

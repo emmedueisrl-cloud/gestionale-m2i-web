@@ -3,12 +3,15 @@ import { ArrowLeft, Menu } from 'lucide-react';
 import React, { useContext, useState } from 'react';
 import { TopbarContext } from '../context/topbarContextValue';
 import Sidebar from './Sidebar';
+import { Auguri, Agrifoglio } from './Natale';
+import { useTemaNatalizio } from '../utils/useTemaNatalizio';
 import SaveConfirmation from './SaveConfirmation';
 import MarketingNotifications from './MarketingNotifications';
 
 const AppShell = ({ area, currentUser }) => {
   const isAccounting = area === 'contabilita';
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const tema = useTemaNatalizio(currentUser);
   const location = useLocation();
   const navigate = useNavigate();
   const { onBackClick } = useContext(TopbarContext);
@@ -17,7 +20,7 @@ const AppShell = ({ area, currentUser }) => {
     <div className={`flex h-screen w-full overflow-hidden ${isAccounting ? 'bg-white text-slate-900' : 'bg-slate-900'}`}>
       <SaveConfirmation />
       {currentUser?.isPrimaryAccount && <MarketingNotifications />}
-      <Sidebar area={area} isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
+      <Sidebar decorazione={tema.attivo && <Agrifoglio />} area={area} isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
       
       <div className={`flex-1 flex flex-col h-screen transition-all duration-300 w-full ${isAccounting ? 'md:pl-56' : 'md:pl-80'}`}>
         <header className={`${isAccounting ? 'h-12 bg-white border-slate-200 px-4 md:px-6' : 'h-[70px] bg-slate-900/80 border-slate-800 px-4 md:px-8'} backdrop-blur-md border-b flex justify-between items-center sticky top-0 z-10 shrink-0`}>
@@ -51,10 +54,11 @@ const AppShell = ({ area, currentUser }) => {
               </button>
             )}
           </div>
+          {tema.attivo && <Auguri chiaro={isAccounting} />}
         </header>
         
         <main className={`flex-1 overflow-y-auto custom-scrollbar ${isAccounting ? 'bg-white p-4 md:p-6' : 'p-4 md:p-8'}`}>
-          <Outlet />
+          <Outlet context={tema} />
         </main>
       </div>
     </div>

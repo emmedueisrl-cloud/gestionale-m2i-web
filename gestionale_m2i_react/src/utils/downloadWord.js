@@ -49,13 +49,6 @@ async function brand(company, area) {
   return items;
 }
 
-async function signature(company, label = 'Timbro e firma') {
-  const stamp = await image(company?.timbro_path, 208, 94);
-  return [para(label, { alignment: AlignmentType.RIGHT, spacing: { before: 150, after: 55 } }),
-    ...(stamp ? [para([stamp], { alignment: AlignmentType.RIGHT, spacing: { after: 0 } })] : []),
-    para('____________________________', { alignment: AlignmentType.RIGHT, spacing: { after: 130 } })];
-}
-
 function appaltoSignature() {
   return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: {
     top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE },
@@ -84,30 +77,6 @@ async function assunzioneFirme(company) {
         ...(stamp ? [para([stamp], { alignment: AlignmentType.CENTER, spacing: { before: 70, after: 0 } })]
           : [para(' ', { spacing: { before: 1000, after: 50 } })])] })
     ] })] });
-}
-
-async function acceptance(company) {
-  const stamp = await image(company?.timbro_path, 208, 94);
-  return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: {
-    top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE },
-    right: { style: BorderStyle.NONE }, insideHorizontal: { style: BorderStyle.NONE }, insideVertical: { style: BorderStyle.NONE }
-  }, rows: [new TableRow({ children: [
-    new TableCell({ width: { size: 65, type: WidthType.PERCENTAGE }, children: [
-      heading('Accettazione del lavoratore'),
-      para('Accuso ricevuta della lettera di assunzione conforme alla copia riportata e l’accetto in ogni sua parte. Dichiaro inoltre di essere a perfetta conoscenza delle norme disciplinari relative alle infrazioni, alla procedura di contestazione ed alle sanzioni contenute nel Codice civile e nella Legge 300/1970 art. 7 e nel contratto collettivo.'),
-      para('Firma del lavoratore __________________________')
-    ] }),
-    new TableCell({ width: { size: 35, type: WidthType.PERCENTAGE }, children: [
-      para('Il datore di lavoro', { alignment: AlignmentType.CENTER }),
-      ...(stamp ? [para([stamp], { alignment: AlignmentType.CENTER })] : []),
-      para('____________________________', { alignment: AlignmentType.CENTER })
-    ] })
-  ] })] });
-}
-
-function addressee(d, company) {
-  return [small(`Datore di lavoro: ${nomeM2i(company)} · ${sedeM2i(company)}`),
-    ...recipient(d).map(line => small(line))];
 }
 
 function letterAddressBlock(d, company) {

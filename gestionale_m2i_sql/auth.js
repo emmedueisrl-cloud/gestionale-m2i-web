@@ -236,6 +236,9 @@ function createAuth(knex) {
     try {
       const id = Number(req.params.id);
       if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'ID non valido.' });
+      if (await knex('auth_users').where({ id, is_primary: true }).first('id')) {
+        return res.status(403).json({ error: 'Il titolare cambia la propria password dalla sezione personale.' });
+      }
       const password_hash = await hashPassword(req.body?.password);
       const changed = await knex('auth_users').where({ id }).update({ password_hash });
       if (!changed) return res.status(404).json({ error: 'Account non trovato.' });
@@ -255,10 +258,12 @@ function createAuth(knex) {
       const deleted = await knex.transaction(async trx => {
         const account = await trx('auth_users').where({ id }).first();
         if (!account) return false;
+        if (account.is_primary) return 'protected';
         await trx('auth_sessions').where({ user_id: id }).del();
         await trx('auth_users').where({ id }).del();
         return true;
       });
+      if (deleted === 'protected') return res.status(403).json({ error: 'Non puoi eliminare l’account principale.' });
       if (!deleted) return res.status(404).json({ error: 'Account non trovato.' });
       res.status(204).end();
     } catch (error) { next(error); }
@@ -273,6 +278,9 @@ function createAuth(knex) {
       }
       if (id === req.authUser.id && !active) {
         return res.status(400).json({ error: 'Non puoi disattivare il tuo account.' });
+      }
+      if (!active && await knex('auth_users').where({ id, is_primary: true }).first('id')) {
+        return res.status(403).json({ error: 'Non puoi disattivare l’account principale.' });
       }
       const changed = await knex('auth_users').where({ id }).update({ active });
       if (!changed) return res.status(404).json({ error: 'Account non trovato.' });

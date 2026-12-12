@@ -76,21 +76,15 @@ const operatori = require('./operatori');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-let ultimoGiornoRiattivazioni = '';
-let sincronizzazioneRiattivazioni;
-async function sincronizzaRiattivazioniClienti() {
-  const parti = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Rome',
-    year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
-  const parte = tipo => parti.find(item => item.type === tipo).value;
-  const oggi = `${parte('year')}-${parte('month')}-${parte('day')}`;
-  if (ultimoGiornoRiattivazioni === oggi) return;
-  if (!sincronizzazioneRiattivazioni) {
-    sincronizzazioneRiattivazioni = api.attivaRiattivazioniProgrammate()
-      .then(() => { ultimoGiornoRiattivazioni = oggi; })
-      .finally(() => { sincronizzazioneRiattivazioni = null; });
-  }
-  await sincronizzazioneRiattivazioni;
-}
+const { readiness, dailyJobs } = require('./operational_checks');
+const maintenance = dailyJobs({
+  cessazioni: aggiornaCessazioni,
+  riattivazioni: () => api.attivaRiattivazioniProgrammate(),
+  appuntamenti: () => appuntamentiPreventivi.advancePastAppointments()
+}, async (name, error) => {
+  console.error('[MANUTENZIONE]', name, error.message);
+  await autodiagnosi.recordError(error, { area: 'Manutenzione', operazione: name });
+});
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
@@ -134,14 +128,8 @@ const unilav = createUnilavService(knex, process.env.DATA_DIR || __dirname);
 const auth = createAuth(knex);
 const publicAgenda = createPublicAgenda(knex);
 const publicAppuntamenti = createPublicAppuntamenti(knex);
-app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
-app.use('/api', async (req, res, next) => {
-  try {
-    await aggiornaCessazioni();
-    await sincronizzaRiattivazioniClienti();
-    next();
-  } catch (error) { next(error); }
-});
+app.get('/livez', (req, res) => res.json({ status: 'ok' }));
+app.get('/healthz', readiness(knex));
 app.use('/api/auth', auth.router);
 app.get('/api/public/agenda/:token', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -165,7 +153,9 @@ app.get('/api/public/appuntamenti/:token', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     if (!await publicAppuntamenti.isValid(req.params.token)) return res.status(404).json({ error: 'Link non valido.' });
-    res.json({ valid: true, appuntamenti: await appuntamentiPreventivi.listPublic(), notifiche: await publicAppointmentNotifications.list() });
+    const page = await appuntamentiPreventivi.listPublic(req.query);
+    if (!page) return res.status(204).end();
+    res.json({ valid: true, ...page, notifiche: await publicAppointmentNotifications.list() });
   } catch (error) {
     res.status(500).json({ error: 'Link temporaneamente non disponibile.' });
   }
@@ -210,12 +200,33 @@ app.patch('/api/public/appuntamenti/:token/:id/tag-commerciale', async (req, res
   res.setHeader('Cache-Control', 'no-store');
   try {
     if (!await publicAppuntamenti.isValid(req.params.token)) return res.status(404).json({ error: 'Link non valido.' });
-    const result = await appuntamentiPreventivi.updateCommercialTag(req.params.id, req.body?.tagCommerciale, true);
+    const result = await appuntamentiPreventivi.updatePublicTag(req.params.id, req.body?.tagCommerciale);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.use('/api', auth.requireAuth);
+app.get('/api/tema-natalizio', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const row = await knex('configurazioni').where({ chiave: 'tema_natalizio' }).first('valore');
+    res.json({ attivo: row?.valore !== '0' });
+  } catch {
+    res.status(500).json({ error: 'Tema non disponibile.' });
+  }
+});
+app.put('/api/tema-natalizio', auth.requireAdmin, async (req, res) => {
+  const attivo = req.body?.attivo;
+  if (typeof attivo !== 'boolean') return res.status(400).json({ error: 'Impostazione non valida.' });
+  try {
+    await knex('configurazioni').insert({ chiave: 'tema_natalizio', valore: attivo ? '1' : '0' })
+      .onConflict('chiave').merge(['valore']);
+    res.json({ attivo });
+  } catch {
+    res.status(500).json({ error: 'Tema non salvato.' });
+  }
+});
+
 const soloContabilita = user => user.role === 'contabilita' && !user.accesso_gestionale;
 app.use('/api', (req, res, next) => {
   const payrollAccess = (req.method === 'GET' && req.path === '/buste-paga/mese') ||
@@ -687,6 +698,7 @@ app.get('/api/health', auth.requireAdmin, async (req, res) => {
 
     res.json({
       status: 'OK',
+      manutenzione: maintenance.status,
       db_path: dbFilePath,
       db_exists: exists,
       db_size_kb: sizeKB,
@@ -746,6 +758,7 @@ app.get('/api/backup-db', auth.requireAdmin, async (req, res) => {
       // VACUUM INTO crea una copia transazionalmente coerente anche se il DB è in uso.
       await knex.raw('VACUUM INTO ?', [snapshotPath]);
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      res.setHeader('Cache-Control', 'private, no-store');
       res.download(snapshotPath, `gestionale_backup_${timestamp}.db`, (err) => {
         try { cleanupSnapshot(); } catch (cleanupError) { console.error('Pulizia backup temporaneo fallita:', cleanupError); }
         if (err) {
@@ -769,50 +782,14 @@ app.get('/api/backup-db', auth.requireAdmin, async (req, res) => {
 // ============================================================
 // BACKUP DATABASE IN EXCEL
 // ============================================================
+const { completeBackup, exportExcel } = require('./backup_system');
+app.get('/api/backup-completo', auth.requireAdmin, completeBackup(knex, process.env.DATA_DIR || __dirname));
 app.get('/api/backup-excel', auth.requireAdmin, async (req, res) => {
-  try {
-    const ExcelJS = require('exceljs');
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Gestionale M2I';
-    workbook.created = new Date();
-
-    // Recupera tutte le tabelle dal database
-    const tables = await knex.raw("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-    const tableNames = tables.map(t => t.name);
-
-    for (const tableName of tableNames) {
-      const data = await knex(tableName).select('*');
-      if (data.length > 0) {
-        const sheet = workbook.addWorksheet(tableName);
-        
-        // Estrai intestazioni dalle chiavi del primo record
-        const columns = Object.keys(data[0]).map(key => ({
-          header: key,
-          key: key,
-          width: 20
-        }));
-        sheet.columns = columns;
-
-        // Aggiungi i dati
-        sheet.addRows(data);
-      } else {
-        // Se la tabella è vuota, aggiungi solo un foglio vuoto con un messaggio
-        const sheet = workbook.addWorksheet(tableName);
-        sheet.getCell('A1').value = 'Nessun dato presente in questa tabella.';
-      }
-    }
-
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="gestionale_backup_${timestamp}.xlsx"`);
-
-    await workbook.xlsx.write(res);
-    res.end();
-  } catch (error) {
-    console.error("Errore durante la generazione del backup Excel:", error);
-    if (!res.headersSent) {
-      res.status(500).send("Errore interno del server durante la generazione del file Excel.");
-    }
+  try { await exportExcel(knex, res); }
+  catch (error) {
+    console.error('[EXPORT EXCEL]', error.message);
+    if (!res.headersSent) res.status(500).send('Esportazione Excel non riuscita.');
+    else res.destroy();
   }
 });
 // ============================================================
@@ -1571,7 +1548,6 @@ app.post('/api/appuntamenti-preventivi/:id/note', async (req, res) => {
   try {
     const note = await appuntamentiPreventivi.addInternalNote(req.params.id, req.body, req.authUser.email);
     if (!note) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Nota aggiunta dal gestionale.');
     res.status(201).json(note);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1579,21 +1555,18 @@ app.put('/api/appuntamenti-preventivi/:id/note/:noteId', async (req, res) => {
   try {
     const note = await appuntamentiPreventivi.updatePostNote(req.params.id, req.params.noteId, req.body, req.authUser.email);
     if (!note) return res.status(404).json({ error: 'Nota non trovata.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Nota modificata dal gestionale.');
     res.json(note);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.delete('/api/appuntamenti-preventivi/:id/note-scheda', async (req, res) => {
   try {
     if (!await appuntamentiPreventivi.removeAppointmentNote(req.params.id)) return res.status(404).json({ error: 'Nota della scheda non trovata.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Nota della scheda eliminata dal gestionale.');
     res.status(204).end();
   } catch (error) { res.status(500).json({ error: 'Impossibile eliminare la nota della scheda.' }); }
 });
 app.delete('/api/appuntamenti-preventivi/:id/note/:noteId', async (req, res) => {
   try {
     if (!await appuntamentiPreventivi.removePostNote(req.params.id, req.params.noteId)) return res.status(404).json({ error: 'Nota non trovata.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Nota eliminata dal gestionale.');
     res.status(204).end();
   } catch (error) { res.status(500).json({ error: 'Impossibile eliminare la nota.' }); }
 });
@@ -1625,21 +1598,15 @@ app.post('/api/appuntamenti-preventivi', async (req, res) => {
 });
 app.put('/api/appuntamenti-preventivi/:id', async (req, res) => {
   try {
-    const before = await publicAppointmentNotifications.appointment(req.params.id);
     const result = await appuntamentiPreventivi.update(req.params.id, req.body);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    const after = await publicAppointmentNotifications.appointment(req.params.id);
-    const description = publicAppointmentNotifications.describeEdit(before, after);
-    if (description) await publicAppointmentNotifications.record(req.params.id, description, before);
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.patch('/api/appuntamenti-preventivi/:id/stato', async (req, res) => {
   try {
-    const before = await publicAppointmentNotifications.appointment(req.params.id);
     const result = await appuntamentiPreventivi.updateStatus(req.params.id, req.body);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    if (before?.stato !== result.stato || before?.esito !== result.esito) await publicAppointmentNotifications.record(req.params.id, `Stato aggiornato: ${result.stato}.${result.stato === 'Annullato' ? ' Tag commerciale: KO.' : ''}`, before);
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1647,16 +1614,13 @@ app.patch('/api/appuntamenti-preventivi/:id/tag-commerciale', async (req, res) =
   try {
     const result = await appuntamentiPreventivi.updateCommercialTag(req.params.id, req.body?.tagCommerciale);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    if (result.precedente !== result.tagCommerciale) await publicAppointmentNotifications.record(req.params.id, `Tag commerciale aggiornato: ${result.tagCommerciale}.`);
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.patch('/api/appuntamenti-preventivi/:id/marketing', async (req, res) => {
   try {
-    const before = await publicAppointmentNotifications.appointment(req.params.id);
     const result = await appuntamentiPreventivi.promoteToMarketing(req.params.id);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    if (!before?.origine_pubblica) await publicAppointmentNotifications.record(req.params.id, 'Appuntamento condiviso con il link.');
     res.json(result);
   } catch (error) { res.status(500).json({ error: 'Impossibile aggiornare l’appuntamento.' }); }
 });
@@ -1664,7 +1628,6 @@ app.post('/api/appuntamenti-preventivi/:id/accetta', async (req, res) => {
   try {
     const result = await appuntamentiPreventivi.acceptMarketing(req.params.id, req.body);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, `Appuntamento accettato. Lo svolge: ${result.incaricato}.`);
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1672,7 +1635,6 @@ app.post('/api/appuntamenti-preventivi/:id/rifissa', async (req, res) => {
   try {
     const result = await appuntamentiPreventivi.reschedule(req.params.id, req.body);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, `Appuntamento rifissato al ${result.dataOra.replace('T', ' alle ')}.`);
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1680,7 +1642,6 @@ app.post('/api/appuntamenti-preventivi/:id/esita', async (req, res) => {
   try {
     const result = await appuntamentiPreventivi.conclude(req.params.id, 'esita', req.body);
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Esito dell’appuntamento inserito dal gestionale.');
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1688,15 +1649,12 @@ app.post('/api/appuntamenti-preventivi/:id/annulla', async (req, res) => {
   try {
     const result = await appuntamentiPreventivi.conclude(req.params.id, 'annulla');
     if (!result) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Appuntamento annullato dal gestionale. Tag commerciale: KO.');
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.delete('/api/appuntamenti-preventivi/:id', async (req, res) => {
   try {
-    const before = await publicAppointmentNotifications.appointment(req.params.id);
     if (!await appuntamentiPreventivi.remove(req.params.id)) return res.status(404).json({ error: 'Appuntamento non trovato.' });
-    await publicAppointmentNotifications.record(req.params.id, 'Appuntamento eliminato dal gestionale.', before);
     res.status(204).end();
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1745,7 +1703,6 @@ Promise.resolve().then(async () => {
   }
   await descrizioniFatture.initialize(knex);
   await workflowElaborati.initialize();
-  await sincronizzaRiattivazioniClienti();
   initializationStep = 'servizi extra e costi dipendenti';
   await serviziExtra.initialize();
   await employeeCostReport.initialize();
@@ -1756,14 +1713,15 @@ Promise.resolve().then(async () => {
   await unilav.initialize();
   initializationStep = 'cessazioni dipendenti';
   await inizializzaCessazioniDipendenti(knex);
-  await aggiornaCessazioni();
   initializationStep = 'indici';
   await ensureIndexes(knex);
+  await appuntamentiPreventivi.ensurePublicRevision();
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
     console.log(`Gestionale M2I attivo sulla porta ${PORT}`);
   });
-  setInterval(() => sincronizzaRiattivazioniClienti().catch(error =>
-    console.error('[RIATTIVAZIONI CLIENTI]', error)), 60_000).unref();
+  const runMaintenance = () => maintenance.tick().catch(error => console.error('[MANUTENZIONE]', error.message));
+  runMaintenance();
+  setInterval(runMaintenance, 60000).unref();
 }).catch(error => {
   console.error(`Avvio bloccato durante ${initializationStep}: inizializzazione database non riuscita.`, error.stack || error.message);
   process.exitCode = 1;

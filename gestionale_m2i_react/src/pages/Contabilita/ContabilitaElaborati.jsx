@@ -110,7 +110,7 @@ export default function ContabilitaElaborati({ tipo }) {
   const openInvoiceEmail = async registrationId => {
     setEmailFatturaBusy(true); setEmailFatturaError(''); setError('');
     try {
-      setEmailFattura(await workflowRequest(`contabilita/fatture/${registrationId}/email/anteprima`));
+      setEmailFattura({ ...await workflowRequest(`contabilita/fatture/${registrationId}/email/anteprima`), operationId: crypto.randomUUID() });
     } catch (err) { setError(err.message); }
     finally { setEmailFatturaBusy(false); }
   };
@@ -120,12 +120,12 @@ export default function ContabilitaElaborati({ tipo }) {
     if (!emailFattura) return;
     setEmailFatturaBusy(true); setEmailFatturaError('');
     try {
-      await workflowRequest(`contabilita/fatture/${emailFattura.id}/email/invia`, {
-        method: 'POST', body: JSON.stringify({ destinatario: emailFattura.destinatario, oggetto: emailFattura.oggetto, corpo: emailFattura.corpo })
+      const delivery = await workflowRequest(`contabilita/fatture/${emailFattura.id}/email/invia`, {
+        method: 'POST', body: JSON.stringify({ operationId: emailFattura.operationId, destinatario: emailFattura.destinatario, oggetto: emailFattura.oggetto, corpo: emailFattura.corpo })
       });
-      showMessage(`Fattura ${emailFattura.numero} inviata via email a ${emailFattura.destinatario}.`);
+      showMessage(delivery.warning || `Fattura ${emailFattura.numero} inviata via email a ${emailFattura.destinatario}.`);
       setEmailFattura(null);
-    } catch (err) { setEmailFatturaError(err.message); }
+    } catch (err) { setEmailFatturaError(err instanceof TypeError ? 'Esito incerto. Controlla la posta inviata prima di riprovare.' : err.message); }
     finally { setEmailFatturaBusy(false); }
   };
 

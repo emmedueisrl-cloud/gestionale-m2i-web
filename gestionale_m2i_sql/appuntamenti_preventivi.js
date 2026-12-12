@@ -213,7 +213,7 @@ function validate(body) {
 }
 
 async function list() {
-  await advancePastAppointments();
+  const midnight = todayInRome() + 'T00:00';
   const rows = await knex('appuntamenti_preventivi as ap')
     .leftJoin('agenda_caposquadra as ag', 'ap.agenda_impegno_id', 'ag.id')
     .leftJoin('dipendenti as d', 'ag.dipendente_id', 'd.id')
@@ -221,24 +221,61 @@ async function list() {
     .orderBy('ap.data_ora', 'asc').orderBy('ap.id', 'asc')
     .then(rows => rows.map(({ cognomeCaposquadra, nomeCaposquadra, ...row }) => ({
       ...row,
+      stato: row.stato === 'Da svolgere' && row.dataOra < midnight ? 'Passato' : row.stato,
       incaricato: row.incaricato || (row.agendaImpegnoId ? `${cognomeCaposquadra || ''} ${nomeCaposquadra || ''}`.trim() : '')
     })));
   return attachNotes(rows);
 }
 
-async function listPublic() {
-  await advancePastAppointments();
-  const rows = await knex('appuntamenti_preventivi as ap')
+// Anche le modifiche provenienti dall’agenda o dalle note invalidano la pagina pubblica.
+async function ensurePublicRevision() {
+  await knex.transaction(async trx => {
+    await trx.raw('CREATE TABLE IF NOT EXISTS public_appointment_revision (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)');
+    await trx.raw('INSERT OR IGNORE INTO public_appointment_revision VALUES (1, 0)');
+    for (const table of ['appuntamenti_preventivi', 'appuntamenti_note', 'public_appointment_notifications', 'agenda_caposquadra', 'dipendenti']) {
+      for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
+        await trx.raw(`CREATE TRIGGER IF NOT EXISTS revision_${table}_${verb} AFTER ${verb} ON ${table}
+          BEGIN UPDATE public_appointment_revision SET version = version + 1 WHERE id = 1; END`);
+      }
+    }
+    await trx.raw('CREATE INDEX IF NOT EXISTS idx_pubblico_elenco ON appuntamenti_preventivi(origine_pubblica, created_at, id)');
+    await trx.raw('CREATE INDEX IF NOT EXISTS idx_pubblico_note ON appuntamenti_note(appuntamento_id, creata_il, id)');
+  });
+}
+
+async function listPublic(params = {}) {
+  const size = 25;
+  const page = Math.max(1, Math.min(1000000, parseInt(params.page, 10) || 1));
+  const query = String(params.q || '').trim().toLowerCase().slice(0, 200);
+  const target = Number(params.target) || 0;
+  const midnight = todayInRome() + 'T00:00';
+  const { version } = await knex('public_appointment_revision').where({ id: 1 }).first();
+  const revision = crypto.createHash('sha256').update(JSON.stringify([version, midnight, page, query, target, params.view])).digest('hex');
+  if (params.revision === revision) return null;
+  const finished = ['Esitato', 'Svolto', 'Annullato'];
+  const counts = await knex('appuntamenti_preventivi').where('origine_pubblica', true)
+    .count('* as total').select(knex.raw('COUNT(CASE WHEN stato IN (?, ?, ?) THEN 1 END) AS completed', finished)).first();
+  const base = knex('appuntamenti_preventivi as ap')
     .leftJoin('agenda_caposquadra as ag', 'ap.agenda_impegno_id', 'ag.id')
     .leftJoin('dipendenti as d', 'ag.dipendente_id', 'd.id')
-    .where('ap.origine_pubblica', true)
+    .where('ap.origine_pubblica', true);
+  if (target) base.where('ap.id', target);
+  if (params.view === 'aperti') base.whereNotIn('ap.stato', finished);
+  if (params.view === 'conclusi') base.whereIn('ap.stato', finished);
+  if (query) base.whereRaw(`instr(lower(
+    ap.nominativo || ' ' || coalesce(ap.referente,'') || ' ' ||
+    coalesce(d.cognome || ' ' || d.nome, ap.incaricato, '') || ' ' ||
+    CASE WHEN ap.stato = 'Da svolgere' AND ap.data_ora < ? THEN 'Passato' ELSE ap.stato END ||
+    ' ' || coalesce(ap.tag_commerciale, '')), ?) > 0`, [midnight, query]);
+  const rows = await base.limit(size + 1).offset((page - 1) * size)
     .select('ap.id', 'ap.data_ora as dataOra', 'ap.nominativo', 'ap.referente', 'ap.telefono', 'ap.email', 'ap.incaricato', 'ap.operatore', 'ap.stato', 'ap.tag_commerciale as tagCommerciale', 'ap.esito', 'ap.numero_appuntamento as numeroAppuntamento', 'ap.appuntamento_precedente_id as appuntamentoPrecedenteId', 'ap.agenda_impegno_id as agendaImpegnoId', 'd.cognome as cognomeCaposquadra', 'd.nome as nomeCaposquadra')
     .orderBy('ap.created_at', 'desc').orderBy('ap.id', 'desc')
     .then(rows => rows.map(({ agendaImpegnoId, cognomeCaposquadra, nomeCaposquadra, ...row }) => ({
       ...row,
+      stato: row.stato === 'Da svolgere' && row.dataOra < midnight ? 'Passato' : row.stato,
       incaricato: agendaImpegnoId ? `${cognomeCaposquadra || ''} ${nomeCaposquadra || ''}`.trim() : row.incaricato || ''
     })));
-  return attachNotes(rows);
+  return { revision, ...counts, hasMore: rows.length > size, appuntamenti: await attachNotes(rows.slice(0, size)) };
 }
 
 async function attachNotes(rows) {
@@ -252,13 +289,13 @@ async function attachNotes(rows) {
   return rows.map(row => ({ ...row, noteStoriche: byAppointment.get(row.id) }));
 }
 
-async function promoteToMarketing(id) {
-  const count = await knex('appuntamenti_preventivi').where('id', id).update({ origine_pubblica: true });
+async function promoteToMarketing(db, id) {
+  const count = await db('appuntamenti_preventivi').where('id', id).update({ origine_pubblica: true });
   return count ? { id: Number(id), marketing: true } : null;
 }
 
-async function acceptMarketing(id, body) {
-  return knex.transaction(async trx => {
+async function acceptMarketing(db, id, body) {
+  return db.transaction(async trx => {
     const appointment = await trx('appuntamenti_preventivi').where('id', id).first();
     if (!appointment) return null;
     if (!appointment.origine_pubblica || appointment.stato !== STATO_RICHIESTO_MARKETING) {
@@ -311,9 +348,9 @@ function agendaFields(appointment, commercialeId, dataOra) {
   };
 }
 
-async function reschedule(id, body) {
+async function reschedule(db, id, body) {
   const dataOra = validateDataOra(body?.dataOra);
-  return knex.transaction(async trx => {
+  return db.transaction(async trx => {
     const appointment = await trx('appuntamenti_preventivi').where('id', id).first();
     if (!appointment) return null;
     if (appointment.data_ora === dataOra) throw new Error('Seleziona una data o un orario diverso.');
@@ -357,8 +394,8 @@ async function addRescheduleNote(trx, appointment, dataOra) {
   await trx('appuntamenti_note').insert({ appuntamento_id: appointment.id, testo, creata_il: new Date().toISOString(), autore: 'Sistema M2I', visibile_pubblico: Boolean(appointment.origine_pubblica), tipo: 'post' });
 }
 
-async function conclude(id, action, body) {
-  return knex.transaction(async trx => {
+async function conclude(db, id, action, body) {
+  return db.transaction(async trx => {
     const appointment = await trx('appuntamenti_preventivi').where('id', id).first();
     if (!appointment) return null;
     if (!['Programmato', 'Da svolgere', 'Passato'].includes(appointment.stato)) throw new Error('L’appuntamento non è più in lavorazione.');
@@ -431,11 +468,11 @@ async function addPublicNote(id, body) {
   });
 }
 
-async function addInternalNote(id, body, author) {
+async function addInternalNote(db, id, body, author) {
   const testo = validatePublicNote(body);
   const autore = String(author || '').trim();
   if (!autore || autore.length > 254) throw new Error('Autore della nota non valido.');
-  return knex.transaction(async trx => {
+  return db.transaction(async trx => {
     const appointment = await trx('appuntamenti_preventivi').where('id', id).first('id', 'origine_pubblica');
     if (!appointment) return null;
     const creataIl = new Date().toISOString();
@@ -444,26 +481,26 @@ async function addInternalNote(id, body, author) {
   });
 }
 
-async function updatePostNote(id, noteId, body, author) {
+async function updatePostNote(db, id, noteId, body, author) {
   const testo = validatePublicNote(body);
   const modificataDa = String(author || '').trim();
   if (!modificataDa || modificataDa.length > 254) throw new Error('Autore della modifica non valido.');
   const modificataIl = new Date().toISOString();
-  const count = await knex('appuntamenti_note').where({ appuntamento_id: id, id: noteId, tipo: 'post' })
+  const count = await db('appuntamenti_note').where({ appuntamento_id: id, id: noteId, tipo: 'post' })
     .update({ testo, modificata_il: modificataIl, modificata_da: modificataDa });
   if (!count) return null;
-  return knex('appuntamenti_note').where('id', noteId)
+  return db('appuntamenti_note').where('id', noteId)
     .first('id', 'appuntamento_id as appuntamentoId', 'testo', 'creata_il as creataIl', 'autore', 'tipo', 'modificata_il as modificataIl', 'modificata_da as modificataDa');
 }
 
-async function removePostNote(id, noteId) {
-  return knex('appuntamenti_note')
+async function removePostNote(db, id, noteId) {
+  return db('appuntamenti_note')
     .where({ appuntamento_id: id, id: noteId, tipo: 'post' })
     .del();
 }
 
-async function removeAppointmentNote(id) {
-  return knex.transaction(async trx => {
+async function removeAppointmentNote(db, id) {
+  return db.transaction(async trx => {
     const appointment = await trx('appuntamenti_preventivi').where('id', id).first('note', 'agenda_impegno_id');
     if (!appointment) return false;
     const initialNote = String(appointment.note || '').trim();
@@ -506,9 +543,9 @@ async function rebookPublic(id, body) {
   });
 }
 
-async function update(id, body) {
+async function update(db, id, body) {
   const data = validate(body);
-  const count = await knex.transaction(async trx => {
+  const count = await db.transaction(async trx => {
     const existing = await trx('appuntamenti_preventivi').where('id', id).first();
     if (!existing) return 0;
     data.origine_pubblica = typeof body.marketing === 'boolean' ? body.marketing : Boolean(existing.origine_pubblica);
@@ -549,26 +586,26 @@ async function update(id, body) {
     return 1;
   });
   if (!count) return null;
-  return knex('appuntamenti_preventivi').where('id', id).first('id', 'data_ora as dataOra', 'nominativo', 'referente', 'telefono', 'email', 'incaricato', 'operatore', 'luogo', 'note', 'stato', 'esito');
+  return db('appuntamenti_preventivi').where('id', id).first('id', 'data_ora as dataOra', 'nominativo', 'referente', 'telefono', 'email', 'incaricato', 'operatore', 'luogo', 'note', 'stato', 'esito');
 }
 
-async function updateStatus(id, body) {
+async function updateStatus(db, id, body) {
   const stato = body?.stato;
   const esito = typeof body?.esito === 'string' ? body.esito.trim() : '';
-  const existing = await knex('appuntamenti_preventivi').where('id', id).first('stato', 'origine_pubblica');
+  const existing = await db('appuntamenti_preventivi').where('id', id).first('stato', 'origine_pubblica');
   if (existing?.stato === STATO_RICHIESTO_MARKETING && stato !== STATO_RICHIESTO_MARKETING) throw new Error('Accetta prima la richiesta da Marketing.');
   if (existing && existing.stato !== STATO_RICHIESTO_MARKETING && stato === STATO_RICHIESTO_MARKETING) throw new Error('La richiesta da Marketing è uno stato iniziale.');
   if (existing?.origine_pubblica && ['Da svolgere', 'Passato', 'Esitato', 'Annullato'].includes(existing.stato)) throw new Error('Usa le azioni dell’appuntamento per cambiare stato.');
   if (!STATI.includes(stato)) throw new Error('Stato non valido.');
   if (esito.length > 2000 || (stato === 'Esitato' && !esito)) throw new Error('Inserisci un esito valido.');
-  const count = await knex('appuntamenti_preventivi').where('id', id).update({ stato, esito: stato === 'Esitato' ? esito : '', ...(stato === 'Annullato' ? { tag_commerciale: 'KO' } : {}) });
+  const count = await db('appuntamenti_preventivi').where('id', id).update({ stato, esito: stato === 'Esitato' ? esito : '', ...(stato === 'Annullato' ? { tag_commerciale: 'KO' } : {}) });
   if (!count) return null;
-  return knex('appuntamenti_preventivi').where('id', id).first('id', 'stato', 'tag_commerciale as tagCommerciale', 'esito');
+  return db('appuntamenti_preventivi').where('id', id).first('id', 'stato', 'tag_commerciale as tagCommerciale', 'esito');
 }
 
-async function updateCommercialTag(id, tag, fromPublicLink = false) {
+async function updateCommercialTag(db, id, tag, fromPublicLink = false) {
   if (!TAG_COMMERCIALI.includes(tag)) throw new Error('Tag commerciale non valido.');
-  return knex.transaction(async trx => {
+  return db.transaction(async trx => {
     const query = trx('appuntamenti_preventivi').where('id', id);
     if (fromPublicLink) query.where('origine_pubblica', true);
     const appointment = await query.first('id', 'nominativo', 'stato', 'tag_commerciale');
@@ -582,11 +619,11 @@ async function updateCommercialTag(id, tag, fromPublicLink = false) {
   });
 }
 
-async function remove(id) {
-  const existing = await knex('appuntamenti_preventivi').where('id', id).first('agenda_impegno_id', 'scheda_pdf', 'stato', 'esito');
+async function remove(db, id) {
+  const existing = await db('appuntamenti_preventivi').where('id', id).first('agenda_impegno_id', 'scheda_pdf', 'stato', 'esito');
   if (!existing) return 0;
   if (existing.stato === 'Esitato' || String(existing.esito || '').trim()) throw new Error('Un appuntamento con esito non può essere eliminato.');
-  const count = await knex.transaction(async trx => {
+  const count = await db.transaction(async trx => {
     if (existing.agenda_impegno_id) {
       const other = await trx('appuntamenti_preventivi').where('agenda_impegno_id', existing.agenda_impegno_id).whereNot('id', id).first('id');
       if (other) throw new Error('L’impegno in agenda è collegato anche a un altro appuntamento.');
@@ -597,11 +634,28 @@ async function remove(id) {
     await trx('marketing_notifications').where('appuntamento_id', id).del();
     return trx('appuntamenti_preventivi').where('id', id).del();
   });
-  if (count && /^\/uploads\/appuntamenti\/[0-9a-f-]+\.pdf$/.test(existing.scheda_pdf || '')) {
-    const filePath = path.join(process.env.DATA_DIR || __dirname, 'uploads', 'appuntamenti', path.basename(existing.scheda_pdf));
-    await fs.promises.rm(filePath, { force: true }).catch(error => console.error('PDF appuntamento non eliminato:', error));
-  }
   return count;
+}
+
+// La scheda e il relativo avviso devono essere confermati insieme.
+function withAlert(operation, describe) {
+  return async (id, ...args) => {
+    let before;
+    const result = await knex.transaction(async trx => {
+      before = await publicAppointmentNotifications.appointment(id, trx);
+      const saved = await operation(trx, id, ...args);
+      if (!saved) return saved;
+      const after = await publicAppointmentNotifications.appointment(id, trx);
+      const text = describe(before, after, saved, ...args);
+      if (text) await publicAppointmentNotifications.record(id, text, before, trx);
+      return saved;
+    });
+    if (result && operation === remove && /^\/uploads\/appuntamenti\/[0-9a-f-]+\.pdf$/.test(before?.scheda_pdf || '')) {
+      const file = path.join(process.env.DATA_DIR || __dirname, 'uploads', 'appuntamenti', path.basename(before.scheda_pdf));
+      await fs.promises.rm(file, { force: true }).catch(error => console.error('PDF appuntamento non eliminato:', error));
+    }
+    return result;
+  };
 }
 
 async function syncFromAgenda(trx, agendaId, imp) {
@@ -648,4 +702,24 @@ async function removeForAgenda(trx, agendaIds) {
   }
 }
 
-module.exports = { ensureTable, list, listPublic, promoteToMarketing, acceptMarketing, reschedule, conclude, create, createPublic, addPublicNote, addInternalNote, updatePostNote, removePostNote, removeAppointmentNote, rebookPublic, update, updateStatus, updateCommercialTag, remove, syncFromAgenda, removeForAgenda };
+module.exports = {
+  ensureTable, ensurePublicRevision, advancePastAppointments, list, listPublic, create, createPublic, addPublicNote, rebookPublic, syncFromAgenda, removeForAgenda,
+  update: withAlert(update, publicAppointmentNotifications.describeEdit),
+  addInternalNote: withAlert(addInternalNote, () => 'Nota aggiunta dal gestionale.'),
+  updatePostNote: withAlert(updatePostNote, () => 'Nota modificata dal gestionale.'),
+  removeAppointmentNote: withAlert(removeAppointmentNote, () => 'Nota della scheda eliminata dal gestionale.'),
+  removePostNote: withAlert(removePostNote, () => 'Nota eliminata dal gestionale.'),
+  updateStatus: withAlert(updateStatus, (before, after) => {
+    if (before.stato === after.stato && before.esito === after.esito) return '';
+    return `Stato aggiornato: ${after.stato}.${after.stato === 'Annullato' ? ' Tag commerciale: KO.' : ''}`;
+  }),
+  updatePublicTag: (id, tag) => updateCommercialTag(knex, id, tag, true),
+  updateCommercialTag: withAlert(updateCommercialTag, (before, after) =>
+    before.tag_commerciale !== after.tag_commerciale ? `Tag commerciale aggiornato: ${after.tag_commerciale}.` : ''),
+  promoteToMarketing: withAlert(promoteToMarketing, before => !before.origine_pubblica && 'Appuntamento condiviso con il link.'),
+  acceptMarketing: withAlert(acceptMarketing, (_, after, result) => `Appuntamento accettato. Lo svolge: ${result.incaricato}.`),
+  reschedule: withAlert(reschedule, (_, after, result) => `Appuntamento rifissato al ${result.dataOra.replace('T', ' alle ')}.`),
+  conclude: withAlert(conclude, (_, after, result, action) => action === 'esita'
+    ? 'Esito dell’appuntamento inserito dal gestionale.' : 'Appuntamento annullato dal gestionale. Tag commerciale: KO.'),
+  remove: withAlert(remove, () => 'Appuntamento eliminato dal gestionale.')
+};

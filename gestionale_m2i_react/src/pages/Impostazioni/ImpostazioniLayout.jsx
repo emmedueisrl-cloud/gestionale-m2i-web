@@ -1,8 +1,9 @@
 import React from 'react';
-import { Outlet, NavLink, useLocation } from 'react-router-dom';
+import { Outlet, NavLink, useLocation, useOutletContext } from 'react-router-dom';
 
 const ImpostazioniLayout = () => {
   const location = useLocation();
+  const tema = useOutletContext();
 
   const navItems = [
     { path: '/admin/impostazioni/email', label: '✉️ Impostazioni Mail' },
@@ -18,6 +19,26 @@ const ImpostazioniLayout = () => {
     <div style={styles.layout}>
       <h1 style={styles.pageTitle}>Impostazioni di Sistema</h1>
       <p style={styles.pageSubtitle}>Gestisci le configurazioni globali e visualizza i registri operativi.</p>
+
+      {tema?.amministratore && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-800 px-5 py-4">
+          <div>
+            <h2 className="font-semibold text-slate-100">Tema natalizio</h2>
+            <p className="text-sm text-slate-300">Per tutti gli account, anche in Contabilità.</p>
+            {tema.errore && <p role="alert" className="text-sm text-rose-300">{tema.errore}</p>}
+          </div>
+          {tema.attivo === null ? <span role="status">Tema non disponibile</span> : (
+            <button type="button" role="switch" aria-label="Tema natalizio" aria-checked={tema.attivo}
+              disabled={tema.salvataggio} onClick={tema.cambiaTema}
+              className="flex items-center gap-3 rounded-lg border border-slate-600 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-60">
+              {tema.salvataggio ? 'Salvataggio…' : tema.attivo ? 'Disattiva' : 'Attiva'}
+              <span className={`flex h-6 w-11 rounded-full p-1 ${tema.attivo ? 'justify-end bg-emerald-600' : 'bg-slate-500'}`}>
+                <span className="h-4 w-4 rounded-full bg-white" />
+              </span>
+            </button>
+          )}
+        </div>
+      )}
 
       <div style={styles.container}>
         {/* Sidebar Impostazioni */}

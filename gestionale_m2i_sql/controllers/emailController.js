@@ -191,57 +191,28 @@ exports.getEmails = async (req, res) => {
   }
 };
 
-async function inviaEmailHelper(destinatario, oggetto, corpo, configRow) {
-  if (!configRow) return { success: false, error: "Nessuna configurazione SMTP trovata." };
-  const config = JSON.parse(configRow.valore);
-  if (!config.host || !config.user) return { success: false, error: "Configurazione SMTP incompleta." };
-
-  const transporter = nodemailer.createTransport({
-    host: config.host,
-    port: parseInt(config.port) || 465,
-    secure: config.secure,
-    auth: { user: config.user, pass: config.pass }
-  });
-
-  try {
-    const nomeMittente = config.nome_mittente || "Gestionale M2I";
-    await transporter.sendMail({
-      from: `"${nomeMittente}" <${config.user}>`,
-      to: destinatario,
-      subject: oggetto,
-      text: corpo
-    });
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-}
-
+const { deliver } = require('../mail_delivery');
 exports.sendEmail = async (req, res) => {
   try {
-    const { destinatario, oggetto, corpo, id_dipendente, id_cliente } = req.body;
-    if (!destinatario || !oggetto || !corpo) {
-      return res.status(400).json({ success: false, error: 'Dati incompleti per invio e-mail' });
-    }
-    const configRow = await knex('configurazione_email').where({ chiave: 'smtp_config' }).first();
-    const mittente = configRow ? JSON.parse(configRow.valore).user : 'sconosciuto';
-    
-    const emailResult = await inviaEmailHelper(destinatario, oggetto, corpo, configRow);
-    const stato = emailResult.success ? 'Inviata' : 'Fallita';
-    
-    const id = `EM_OUT_${Date.now()}`;
-    await knex('emails').insert({
-      id, data_invio: new Date().toISOString(), mittente, destinatario, oggetto, corpo, 
-      tipo: 'outgoing', stato, id_dipendente: id_dipendente || null, id_cliente: id_cliente || null, 
-      cartella: 'sent', letto: 1
+    const { destinatario, oggetto, corpo, id_dipendente, id_cliente, operationId } = req.body;
+    if (!destinatario || !oggetto || !corpo) return res.status(400).json({ success: false, error: 'Dati incompleti per invio e-mail' });
+    const row = await knex('configurazione_email').where({ chiave: 'smtp_config' }).first();
+    const config = row && JSON.parse(row.valore);
+    if (!config?.host || !config.user) return res.status(400).json({ success: false, error: 'Configurazione SMTP incompleta.' });
+    const transporter = nodemailer.createTransport({
+      host: config.host, port: parseInt(config.port, 10) || 465, secure: Boolean(config.secure),
+      auth: { user: config.user, pass: config.pass }
     });
-
-    if (!emailResult.success) {
-      return res.status(500).json({ success: false, error: emailResult.error || 'Errore invio email' });
-    }
-    res.json({ success: true, message: 'Email inviata con successo!', id });
-  } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    const result = await deliver(knex, operationId, {
+      mittente: config.user, destinatario, oggetto, corpo,
+      id_dipendente: id_dipendente || null, id_cliente: id_cliente || null
+    }, () => transporter.sendMail({
+      from: { name: config.nome_mittente || 'Gestionale M2I', address: config.user },
+      to: destinatario, subject: oggetto, text: corpo
+    }));
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.code ? 'Storico non disponibile. Controlla la posta inviata.' : error.message });
   }
 };
 

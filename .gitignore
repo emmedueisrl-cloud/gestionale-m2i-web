@@ -91,3 +91,6 @@ DATI_LOCALI/
 !/gestionale_m2i_sql/servizi_extra.js
 !/gestionale_m2i_sql/consulente_email.js
 !/gestionale_m2i_sql/tabella_contabilita_export.js
+!/gestionale_m2i_sql/operational_checks.js
+!/gestionale_m2i_sql/backup_system.js
+!/gestionale_m2i_sql/mail_delivery.js

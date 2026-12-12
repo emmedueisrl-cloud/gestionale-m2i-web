@@ -1,16 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Bell, CalendarDays, CheckCircle2, ChevronDown, Clock3, FilePlus2, FileUp, Filter, Mail, MapPin, Phone, RefreshCw, Search, UserRound, X } from 'lucide-react';
 import { TAG_COMMERCIALI, tagCommerciale, stileTagCommerciale } from '../../utils/tagCommercialeAppuntamento';
 
+import { loadReadState, isUnread, markRead } from '../../utils/lettureMarketing';
+
 const initialForm = { dataOra: '', nominativo: '', referente: '', telefono: '', email: '', incaricato: '', operatore: '', luogo: '', note: '' };
 const API = import.meta.env.VITE_API_URL || '';
-
-async function caricaAppuntamenti(token) {
-  const response = await fetch(`${API}/api/public/appuntamenti/${token}`, { cache: 'no-store' });
-  if (!response.ok) throw new Error(response.status === 404 ? 'Questo link non è valido.' : 'Impossibile caricare gli appuntamenti.');
-  return response.json();
-}
 
 export default function InserisciAppuntamentoPubblico() {
   const { token } = useParams();
@@ -29,50 +25,91 @@ export default function InserisciAppuntamentoPubblico() {
   const [actionError, setActionError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [notifiche, setNotifiche] = useState([]);
-  const [lastReadId, setLastReadId] = useState(0);
-  const [popup, setPopup] = useState(null);
+  const [reads, setReads] = useState(() => loadReadState(token));
   const [view, setView] = useState('tutti');
   const [query, setQuery] = useState('');
-  const lastReadRef = useRef(0);
-
-  const applyResult = result => {
-    setAppuntamenti(result.appuntamenti || []);
-    const recent = result.notifiche || [];
-    setNotifiche(recent);
-    const newestUnread = recent.find(item => item.id > lastReadRef.current);
-    if (newestUnread) setPopup(previous => previous || newestUnread);
-  };
+  const [page, setPage] = useState(1);
+  const [target, setTarget] = useState(null);
+  const [summary, setSummary] = useState({ total: 0, completed: 0, hasMore: false });
+  const revision = useRef('');
+  const request = useRef(null);
+  const [filter, setFilter] = useState('');
+  const [dismissed, setDismissed] = useState(false);
+  const popup = !dismissed && notifiche.find(item => isUnread(reads, item.id));
 
   useEffect(() => {
-    let active = true;
-    const stored = Number(localStorage.getItem(`m2i-appuntamenti-notifiche-lette-${token}`)) || 0;
-    lastReadRef.current = stored;
-    setLastReadId(stored);
-    caricaAppuntamenti(token)
-      .then(result => { if (active) { setLinkValido(true); applyResult(result); } })
-      .catch(err => { if (active) { setLinkValido(false); setError(err.message); } });
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') caricaAppuntamenti(token).then(result => { if (active) applyResult(result); }).catch(() => {});
-    }, 15000);
-    return () => { active = false; clearInterval(timer); };
+    const handle = setTimeout(() => setFilter(query.trim()), 250);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  useEffect(() => {
+    setReads(loadReadState(token));
+    setLinkValido(null);
+    setNotifiche([]);
+    setAppuntamenti([]);
+    const sync = () => setReads(loadReadState(token));
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
   }, [token]);
 
-  const segnaLette = id => {
-    const next = Math.max(lastReadRef.current, id);
-    lastReadRef.current = next;
-    setLastReadId(next);
-    localStorage.setItem(`m2i-appuntamenti-notifiche-lette-${token}`, String(next));
-    setPopup(null);
-  };
-
-  const aggiornaElenco = async () => {
-    setUpdating(true);
-    setListError('');
+  const aggiornaElenco = useCallback(async (background = false) => {
+    if (background && request.current) return;
+    request.current?.abort();
+    const current = new AbortController();
+    request.current = current;
+    if (!background) setUpdating(true);
     try {
-      const result = await caricaAppuntamenti(token);
-      applyResult(result);
-    } catch (err) { setListError(err.message); }
-    finally { setUpdating(false); }
+      const params = new URLSearchParams({ page, view, q: filter });
+      if (target) params.set('target', target);
+      if (background && revision.current) params.set('revision', revision.current);
+      const response = await fetch(`${API}/api/public/appuntamenti/${token}?${params}`, { cache: 'no-store', signal: current.signal });
+      if (current.signal.aborted) return;
+      if (response.status === 204) { setListError(''); return; }
+      if (response.status === 404) {
+        setLinkValido(false);
+        setNotifiche([]);
+        setAppuntamenti([]);
+        throw new Error('Questo link non è valido.');
+      }
+      if (!response.ok) throw new Error('Impossibile caricare gli appuntamenti.');
+      const result = await response.json();
+      if (current.signal.aborted) return;
+      revision.current = result.revision;
+      setLinkValido(true);
+      setListError('');
+      setAppuntamenti(result.appuntamenti);
+      setNotifiche(result.notifiche || []);
+      setSummary({ total: result.total, completed: result.completed, hasMore: result.hasMore });
+      if (!result.appuntamenti.length && page > 1) setPage(page - 1);
+    } catch (err) {
+      if (!current.signal.aborted) {
+        setListError(err.message);
+        setLinkValido(previous => previous ?? false);
+        setError(err.message);
+      }
+    } finally {
+      if (request.current === current) { request.current = null; setUpdating(false); }
+    }
+  }, [token, page, view, filter, target]);
+
+  useEffect(() => {
+    revision.current = '';
+    aggiornaElenco();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') aggiornaElenco(true);
+    }, 15000);
+    return () => { clearInterval(timer); request.current?.abort(); request.current = null; };
+  }, [aggiornaElenco]);
+
+  const newestId = notifiche[0]?.id;
+  useEffect(() => { setDismissed(false); }, [newestId, token]);
+
+  const segnaLette = (id, all = false) => {
+    setDismissed(true);
+    setReads(markRead(token, reads, id, all));
+  };
+  const resetFilters = () => {
+    setPage(1); setView('tutti'); setQuery(''); setFilter(''); setTarget(null);
   };
 
   const save = async event => {
@@ -97,7 +134,8 @@ export default function InserisciAppuntamentoPubblico() {
       setShowForm(false);
       setForm(initialForm);
       setScheda(null);
-      await aggiornaElenco();
+      if (page !== 1 || view !== 'tutti' || filter || target) resetFilters();
+      else await aggiornaElenco();
     } catch (err) { setError(err.message); }
     finally { setSaving(false); }
   };
@@ -148,13 +186,10 @@ export default function InserisciAppuntamentoPubblico() {
 
   const formatTimestamp = value => new Date(value).toLocaleString('it-IT', { timeZone: 'Europe/Rome', day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const formatAppointment = value => new Date(`${value}:00`).toLocaleString('it-IT', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const unread = notifiche.filter(item => item.id > lastReadId).length;
-  const pending = appuntamenti.filter(item => !['Esitato', 'Svolto', 'Annullato'].includes(item.stato)).length;
-  const completed = appuntamenti.length - pending;
-  const visibleAppointments = appuntamenti.filter(item => {
-    const matchesView = view === 'tutti' || (view === 'aperti' ? !['Esitato', 'Svolto', 'Annullato'].includes(item.stato) : ['Esitato', 'Svolto', 'Annullato'].includes(item.stato));
-    return matchesView && `${item.nominativo} ${item.referente || ''} ${item.incaricato || ''} ${item.stato} ${tagCommerciale(item)}`.toLocaleLowerCase('it-IT').includes(query.trim().toLocaleLowerCase('it-IT'));
-  });
+  const unread = notifiche.filter(item => isUnread(reads, item.id)).length;
+  const { total, completed, hasMore } = summary;
+  const pending = total - completed;
+  const visibleAppointments = appuntamenti;
   const statusClass = stato => stato === 'Esitato' || stato === 'Svolto' ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200' : stato === 'Annullato' ? 'border-rose-400/25 bg-rose-400/10 text-rose-200' : stato === 'Richiesto da Marketing' ? 'border-fuchsia-400/25 bg-fuchsia-400/10 text-fuchsia-200' : stato === 'Passato' ? 'border-slate-500/40 bg-slate-500/15 text-slate-200' : 'border-amber-400/25 bg-amber-400/10 text-amber-200';
   const openNewAppointment = () => { setSaved(false); setError(''); setShowForm(true); };
 
@@ -170,7 +205,7 @@ export default function InserisciAppuntamentoPubblico() {
       {linkValido === false && <div role="alert" className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-8 text-rose-100">{error || 'Questo link non è valido.'}</div>}
       {linkValido && <>
         <div className="mb-7 grid gap-4 lg:grid-cols-3">
-          <div className="rounded-2xl border border-white/10 bg-slate-800/70 p-5 shadow-xl shadow-black/10"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Appuntamenti inviati</p><div className="mt-3 flex items-end justify-between"><strong className="text-4xl font-bold text-white">{appuntamenti.length}</strong><CalendarDays className="text-indigo-300" size={27} /></div><p className="mt-2 text-sm text-slate-400">Schede presenti in questo link</p></div>
+          <div className="rounded-2xl border border-white/10 bg-slate-800/70 p-5 shadow-xl shadow-black/10"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Appuntamenti inviati</p><div className="mt-3 flex items-end justify-between"><strong className="text-4xl font-bold text-white">{total}</strong><CalendarDays className="text-indigo-300" size={27} /></div><p className="mt-2 text-sm text-slate-400">Schede presenti in questo link</p></div>
           <div className="rounded-2xl border border-white/10 bg-slate-800/70 p-5 shadow-xl shadow-black/10"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Da seguire</p><div className="mt-3 flex items-end justify-between"><strong className="text-4xl font-bold text-white">{pending}</strong><Clock3 className="text-amber-300" size={27} /></div><p className="mt-2 text-sm text-slate-400">In attesa o in lavorazione</p></div>
           <div className="rounded-2xl border border-white/10 bg-slate-800/70 p-5 shadow-xl shadow-black/10"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Conclusi</p><div className="mt-3 flex items-end justify-between"><strong className="text-4xl font-bold text-white">{completed}</strong><CheckCircle2 className="text-emerald-300" size={27} /></div><p className="mt-2 text-sm text-slate-400">Esitati, svolti o annullati</p></div>
         </div>
@@ -179,9 +214,10 @@ export default function InserisciAppuntamentoPubblico() {
 
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_370px] 2xl:grid-cols-[minmax(0,1fr)_410px]">
           <section aria-labelledby="appuntamenti-inviati-title" className="min-w-0 overflow-hidden rounded-3xl border border-white/10 bg-slate-800/55 shadow-2xl shadow-black/15">
-            <div className="border-b border-white/10 px-6 py-6 xl:px-8"><div className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-300">Panoramica</p><h2 id="appuntamenti-inviati-title" className="mt-1 text-2xl font-bold text-white">Elenco appuntamenti</h2><p className="mt-1 text-sm text-slate-400">Apri una scheda per consultare contatti, note ed esito.</p></div><button type="button" onClick={aggiornaElenco} disabled={updating} className="flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-700/50 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"><RefreshCw size={16} className={updating ? 'animate-spin' : ''} /> Aggiorna</button></div>
-              <div className="mt-6 flex flex-wrap items-center gap-3"><div className="flex flex-wrap gap-2" role="group" aria-label="Filtra appuntamenti"><Filter size={17} className="mr-1 self-center text-slate-400" />{[['tutti', 'Tutti'], ['aperti', 'Da seguire'], ['conclusi', 'Conclusi']].map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)} className={`rounded-lg px-3.5 py-2 text-sm font-semibold ${view === key ? 'bg-indigo-500 text-white shadow-md shadow-indigo-950/30' : 'bg-slate-900/70 text-slate-300 hover:bg-slate-700'}`}>{label}</button>)}</div><label className="ml-auto flex min-w-[230px] flex-1 items-center gap-2 rounded-xl border border-slate-600 bg-slate-900/70 px-3 py-2.5 text-slate-300 2xl:max-w-xs"><Search size={17} className="shrink-0" /><input aria-label="Cerca appuntamenti" value={query} onChange={event => setQuery(event.target.value)} placeholder="Cerca cliente o referente" className="min-w-0 w-full bg-transparent text-sm text-white outline-none placeholder:text-slate-500" /></label></div>
+            <div className="border-b border-white/10 px-6 py-6 xl:px-8"><div className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-300">Panoramica</p><h2 id="appuntamenti-inviati-title" className="mt-1 text-2xl font-bold text-white">Elenco appuntamenti</h2><p className="mt-1 text-sm text-slate-400">Apri una scheda per consultare contatti, note ed esito.</p></div><button type="button" onClick={() => aggiornaElenco()} disabled={updating} className="flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-700/50 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"><RefreshCw size={16} className={updating ? 'animate-spin' : ''} /> Aggiorna</button></div>
+              <div className="mt-6 flex flex-wrap items-center gap-3"><div className="flex flex-wrap gap-2" role="group" aria-label="Filtra appuntamenti"><Filter size={17} className="mr-1 self-center text-slate-400" />{[['tutti', 'Tutti'], ['aperti', 'Da seguire'], ['conclusi', 'Conclusi']].map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => { setTarget(null); setPage(1); setView(key); }} className={`rounded-lg px-3.5 py-2 text-sm font-semibold ${view === key ? 'bg-indigo-500 text-white shadow-md shadow-indigo-950/30' : 'bg-slate-900/70 text-slate-300 hover:bg-slate-700'}`}>{label}</button>)}</div><label className="ml-auto flex min-w-[230px] flex-1 items-center gap-2 rounded-xl border border-slate-600 bg-slate-900/70 px-3 py-2.5 text-slate-300 2xl:max-w-xs"><Search size={17} className="shrink-0" /><input aria-label="Cerca appuntamenti" value={query} onChange={event => { setTarget(null); setPage(1); setQuery(event.target.value); }} placeholder="Cerca cliente o referente" className="min-w-0 w-full bg-transparent text-sm text-white outline-none placeholder:text-slate-500" /></label></div>
             </div>
+            {target && <button className="mx-6 mt-4 text-indigo-200 underline" onClick={resetFilters}>Torna a tutti gli appuntamenti</button>}
             {listError && <p role="alert" className="mx-6 mt-4 rounded-lg border border-rose-400/30 bg-rose-400/10 p-3 text-sm text-rose-200">{listError}</p>}
             <div className="max-h-[calc(100vh-290px)] min-h-[340px] space-y-3 overflow-y-auto p-5 xl:px-8 xl:py-6">
               {visibleAppointments.length ? visibleAppointments.map(item => <article id={`appuntamento-${item.id}`} key={item.id} className={`overflow-hidden rounded-2xl border bg-slate-900/65 transition-colors ${expandedId === item.id ? 'border-indigo-400/50' : 'border-white/10 hover:border-slate-500/70'}`}>
@@ -201,12 +237,17 @@ export default function InserisciAppuntamentoPubblico() {
                 </div>
               </article>) : <div className="rounded-2xl border border-dashed border-slate-600 p-10 text-center"><CalendarDays className="mx-auto text-slate-500" size={32} /><p className="mt-3 font-semibold text-slate-200">Nessun appuntamento trovato</p><p className="mt-1 text-sm text-slate-400">Prova un altro filtro oppure crea un nuovo appuntamento.</p></div>}
             </div>
+            {(page > 1 || hasMore) && <nav aria-label="Pagine appuntamenti" className="flex items-center justify-between border-t border-slate-700 p-5">
+              <button disabled={updating || page === 1} className="text-indigo-200 disabled:opacity-40" onClick={() => setPage(page - 1)}>Precedente</button>
+              <span>Pagina {page}</span>
+              <button disabled={updating || !hasMore} className="text-indigo-200 disabled:opacity-40" onClick={() => setPage(page + 1)}>Successiva</button>
+            </nav>}
           </section>
 
           <aside aria-label="Notifiche dal gestionale" className="overflow-hidden rounded-3xl border border-white/10 bg-slate-800/55 shadow-2xl shadow-black/15 xl:sticky xl:top-7">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-5"><div className="flex items-center gap-3"><button type="button" aria-label={`Notifiche non lette: ${unread}`} onClick={() => document.getElementById('notifiche-elenco')?.focus()} className="relative rounded-xl border border-indigo-400/25 bg-indigo-500/15 p-2.5 text-indigo-200"><Bell size={22} />{unread > 0 && <span className="absolute -right-2 -top-2 rounded-full bg-rose-500 px-1.5 text-xs font-bold text-white">{unread}</span>}</button><div><h2 className="font-bold text-white">Ultime notifiche</h2><p className="text-xs text-slate-400">Aggiornamenti dal gestionale</p></div></div></div>
-            <div id="notifiche-elenco" tabIndex={-1} className="max-h-[calc(100vh-235px)] min-h-[300px] space-y-2 overflow-y-auto p-4">{notifiche.length ? notifiche.slice(0, 12).map(item => <button key={item.id} type="button" onClick={() => { segnaLette(item.id); setView('tutti'); setQuery(''); setExpandedId(item.appuntamentoId); setTimeout(() => document.getElementById(`appuntamento-${item.appuntamentoId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0); }} className={`w-full rounded-xl border p-3.5 text-left transition-colors ${item.id > lastReadId ? 'border-indigo-400/30 bg-indigo-500/10 hover:bg-indigo-500/20' : 'border-white/5 bg-slate-900/50 hover:bg-slate-900'}`}><span className="flex items-center justify-between gap-2"><strong className="break-words text-sm text-white">{item.nominativo}</strong>{item.id > lastReadId && <span className="h-2 w-2 shrink-0 rounded-full bg-indigo-400" />}</span><span className="mt-1 block text-sm leading-relaxed text-slate-300">{item.testo}</span><time className="mt-2 block text-xs text-slate-500">{formatTimestamp(item.creataIl)}</time></button>) : <div className="px-3 py-12 text-center"><Bell className="mx-auto text-slate-500" size={29} /><p className="mt-3 text-sm text-slate-400">Nessuna modifica ricevuta.</p></div>}</div>
-            {unread > 0 && <div className="border-t border-white/10 p-4"><button type="button" onClick={() => segnaLette(notifiche[0].id)} className="w-full rounded-xl border border-slate-600 px-3 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700">Segna tutte come lette</button></div>}
+            <div id="notifiche-elenco" tabIndex={-1} className="max-h-[calc(100vh-235px)] min-h-[300px] space-y-2 overflow-y-auto p-4">{notifiche.length ? notifiche.map(item => <button key={item.id} type="button" onClick={() => { segnaLette(item.id); resetFilters(); setTarget(item.appuntamentoId); setExpandedId(item.appuntamentoId); document.getElementById('appuntamenti-inviati-title')?.scrollIntoView(); }} className={`w-full rounded-xl border p-3.5 text-left transition-colors ${isUnread(reads, item.id) ? 'border-indigo-400/30 bg-indigo-500/10 hover:bg-indigo-500/20' : 'border-white/5 bg-slate-900/50 hover:bg-slate-900'}`}><span className="flex items-center justify-between gap-2"><strong className="break-words text-sm text-white">{item.nominativo}</strong>{isUnread(reads, item.id) && <span className="h-2 w-2 shrink-0 rounded-full bg-indigo-400" />}</span><span className="mt-1 block text-sm leading-relaxed text-slate-300">{item.testo}</span><time className="mt-2 block text-xs text-slate-500">{formatTimestamp(item.creataIl)}</time></button>) : <div className="px-3 py-12 text-center"><Bell className="mx-auto text-slate-500" size={29} /><p className="mt-3 text-sm text-slate-400">Nessuna modifica ricevuta.</p></div>}</div>
+            {unread > 0 && <div className="border-t border-white/10 p-4"><button type="button" onClick={() => segnaLette(notifiche[0].id, true)} className="w-full rounded-xl border border-slate-600 px-3 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700">Segna tutte come lette</button></div>}
           </aside>
         </div>
       </>}

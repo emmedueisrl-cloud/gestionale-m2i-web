@@ -59,7 +59,7 @@ async function unusedPort() {
   });
 }
 
-test('server reale: SQLite, login, privilegi, logout e funzioni di test non esposte', { timeout: 30000 }, async () => {
+test('server reale: SQLite, login, privilegi, logout e funzioni di test non esposte', { timeout: 75000 }, async () => {
   const backendDir = path.join(__dirname, '..');
   const temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm2i-integration-'));
   const password = crypto.randomBytes(24).toString('hex');
@@ -74,6 +74,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
       env: {
         ...process.env,
         DATA_DIR: temporaryDir,
+        HOST: '127.0.0.1',
         PORT: String(port),
         NODE_ENV: 'development',
         AUTH_BOOTSTRAP_EMAIL: 'local-test@example.invalid',
@@ -1039,7 +1040,71 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.deepEqual(downloadedBackup, { integrity: 'ok', count: 1 });
     const excelBackup = await fetch(`${base}/api/backup-excel`, { headers: { Cookie: cookie } });
     assert.equal(excelBackup.status, 200);
-    assert.equal(Buffer.from(await excelBackup.arrayBuffer()).subarray(0, 2).toString(), 'PK');
+    const workbook = new (require('exceljs').Workbook)();
+    await workbook.xlsx.load(Buffer.from(await excelBackup.arrayBuffer()));
+    assert.ok(workbook.getWorksheet('clienti').actualRowCount > 1);
+    for (const name of ['auth_users','auth_sessions','configurazioni','configurazione_email','public_links','emails']) {
+      assert.equal(workbook.getWorksheet(name), undefined);
+    }
+    assert.ok(!workbook.getWorksheet('dipendenti').getRow(1).values.includes('iban'));
+    await mutateFixture("INSERT INTO appuntamenti_preventivi(data_ora,nominativo,origine_pubblica,stato,tag_commerciale) VALUES ('2099-01-03T11:00','Scheda transazione',1,'Programmato','In trattativa')");
+    const testAppointment = (await queryFixture("SELECT id FROM appuntamenti_preventivi WHERE nominativo='Scheda transazione'"))[0].id;
+    const feedUrl = `${base}/api/public/appuntamenti/${tokenInserimento}?page=1&q=transazione`;
+    const feed = await fetch(feedUrl).then(r => r.json());
+    assert.equal(feed.appuntamenti.length, 1);
+    assert.ok(feed.revision);
+    const poll = () => fetch(feedUrl + '&revision=' + feed.revision);
+    assert.equal((await poll()).status, 204);
+    const changeTag = () => fetch(`${base}/api/appuntamenti-preventivi/${testAppointment}/tag-commerciale`, {
+      method: 'PATCH', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tagCommerciale: 'CONTRATTUALIZZATO' })
+    });
+    await mutateFixture("CREATE TRIGGER fail_alert BEFORE INSERT ON public_appointment_notifications BEGIN SELECT RAISE(ABORT,'Errore di prova'); END;");
+    assert.equal((await changeTag()).status, 400);
+    await mutateFixture('DROP TRIGGER fail_alert');
+    assert.equal((await fetch(feedUrl).then(r => r.json())).appuntamenti[0].tagCommerciale, 'In trattativa');
+    assert.equal((await changeTag()).status, 200);
+    assert.equal((await changeTag()).status, 200);
+    const changedFeed = await (await poll()).json();
+    assert.equal(changedFeed.appuntamenti[0].tagCommerciale, 'CONTRATTUALIZZATO');
+    assert.equal(changedFeed.notifiche.filter(item => item.appuntamentoId === testAppointment).length, 1);
+    await mutateFixture(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 29)
+      INSERT INTO appuntamenti_preventivi(data_ora,nominativo,origine_pubblica,stato)
+      SELECT '2099-03-01T10:00', 'SchedaPag ' || i, 1, 'Programmato' FROM n`);
+    const pageUrl = `${base}/api/public/appuntamenti/${tokenInserimento}?view=aperti&q=schedapag&page=`;
+    const pages = await Promise.all([1, 2].map(n => fetch(pageUrl + n).then(r => r.json())));
+    assert.deepEqual(pages.map(page => page.appuntamenti.length), [25, 4]);
+    assert.deepEqual(pages.map(page => page.hasMore), [true, false]);
+    assert.equal(new Set(pages.flatMap(page => page.appuntamenti.map(item => item.id))).size, 29);
+
+    const fullUrl = base + '/api/backup-completo';
+    assert.equal((await fetch(fullUrl)).status, 401);
+    const full = await fetch(fullUrl, { headers: { Cookie: cookie } });
+    assert.equal(full.status, 200);
+    const archive = await JSZip.loadAsync(await full.arrayBuffer(), { checkCRC32: true });
+    const manifest = JSON.parse(await archive.file('manifest.json').async('string'));
+    assert.ok(archive.file('gestionale.db'));
+    assert.equal(await archive.file('uploads/C_FILES/contratto.pdf').async('string'), 'documento da conservare');
+    const restoreDir = path.join(temporaryDir, 'ripristino');
+    for (const entry of manifest.files) {
+      const buffer = await archive.file(entry.name).async('nodebuffer');
+      const targetFile = path.join(restoreDir, entry.name);
+      fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+      fs.writeFileSync(targetFile, buffer);
+      assert.equal(buffer.length, entry.bytes);
+      assert.equal(crypto.createHash('sha256').update(buffer).digest('hex'), entry.sha256);
+    }
+    fs.writeFileSync(path.join(restoreDir, 'manifest.json'), JSON.stringify(manifest));
+    const { verifyRestore } = require('../backup_system');
+    assert.equal(await verifyRestore(restoreDir), manifest.files.length - 1);
+    fs.appendFileSync(path.join(restoreDir, 'uploads/C_FILES/contratto.pdf'), 'alterazione di prova');
+    await assert.rejects(verifyRestore(restoreDir), /alterato/);
+    assert.equal((await fetch(base + '/livez')).status, 200);
+    await mutateFixture('ALTER TABLE clienti RENAME TO clienti_offline');
+    assert.equal((await fetch(base + '/healthz')).status, 503);
+    assert.equal((await fetch(base + '/livez')).status, 200);
+    await mutateFixture('ALTER TABLE clienti_offline RENAME TO clienti');
+    assert.equal((await fetch(base + '/healthz')).status, 200);
 
     const operatorPassword = crypto.randomBytes(24).toString('hex');
     const createOperator = await fetch(`${base}/api/auth/users`, {
@@ -1054,6 +1119,21 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal(operatorLogin.status, 200);
     const operatorCookie = operatorLogin.headers.get('set-cookie')?.split(';')[0];
     assert.ok(operatorCookie);
+    const themeUrl = base + '/api/tema-natalizio';
+    const getTheme = session => fetch(themeUrl, { headers: { Cookie: session } }).then(r => r.json());
+    const setTheme = (session, attivo) => fetch(themeUrl, {
+      method: 'PUT', headers: { Cookie: session, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attivo })
+    });
+    assert.equal((await fetch(themeUrl)).status, 401);
+    assert.deepEqual(await getTheme(cookie), { attivo: true });
+    assert.equal((await setTheme(operatorCookie, false)).status, 403);
+    assert.equal((await setTheme(cookie, 'false')).status, 400);
+    assert.equal((await setTheme(cookie, false)).status, 200);
+    assert.deepEqual(await getTheme(operatorCookie), { attivo: false });
+    assert.equal((await setTheme(cookie, true)).status, 200);
+    assert.deepEqual(await getTheme(cookie), { attivo: true });
+
     const assertNoAppointmentAlerts = async headers => {
       const me = await fetch(`${base}/api/auth/me`, { headers });
       assert.equal(me.status, 200);
@@ -1062,6 +1142,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
       assert.equal((await fetch(`${notificationUrl}/${notificaRifissa.id}/letto`, { method: 'POST', headers })).status, 403);
     };
     await assertNoAppointmentAlerts({ Cookie: operatorCookie });
+    assert.equal((await fetch(fullUrl, { headers: { Cookie: operatorCookie } })).status, 403);
     const adminCredentials = { email: 'second-admin@example.invalid', password: crypto.randomBytes(24).toString('hex') };
     const secondAdmin = await fetch(`${base}/api/auth/users`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -1074,6 +1155,12 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal(secondAdminLogin.status, 200);
     assert.equal((await secondAdminLogin.json()).isPrimaryAccount, false);
     await assertNoAppointmentAlerts({ Cookie: secondAdminLogin.headers.get('set-cookie').split(';')[0] });
+    const owner = await fetch(base + '/api/auth/me', { headers: { Cookie: cookie } }).then(r => r.json());
+    const secondaryHeaders = { Cookie: secondAdminLogin.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
+    for (const [method, suffix, body] of [['DELETE', '', {}], ['PATCH', '/active', { active: false }], ['PUT', '/password', { password: adminCredentials.password }]]) {
+      const response = await fetch(base + '/api/auth/users/' + owner.id + suffix, { method, headers: secondaryHeaders, body: JSON.stringify(body) });
+      assert.equal(response.status, 403);
+    }
     const accountingPassword = crypto.randomBytes(24).toString('hex');
     assert.equal((await fetch(`${base}/api/auth/users`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ email: 'accounting@example.invalid', password: accountingPassword, role: 'contabilita' }) })).status, 201);
     const accountingLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'accounting@example.invalid', password: accountingPassword }) });

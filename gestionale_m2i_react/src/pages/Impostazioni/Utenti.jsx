@@ -55,8 +55,8 @@ export default function Utenti() {
 
   useEffect(() => {
     authRequest('/me').then(async current => {
-      setMe(current);
       if (current.role === 'admin') setUsers(await authRequest('/users'));
+      setMe(current);
     }).catch(err => setError(err.message));
   }, []);
 
@@ -157,15 +157,18 @@ export default function Utenti() {
 
         <section className="space-y-3 border-t border-slate-700 pt-6">
           <h3 className="font-semibold">Account esistenti</h3>
+          {users.filter(user => user.isPrimaryAccount && user.active).length !== 1 && (
+            <p role="alert" className="rounded bg-amber-900/50 p-3 text-amber-100">Controlla gli account. Per gli avvisi Marketing deve esserci esattamente un account principale attivo. Contatta l’assistenza.</p>
+          )}
           {users.map(user => <div key={user.id} className="flex flex-wrap items-center gap-3 border-b border-slate-700 py-2">
-            <span className="min-w-52 flex-1 break-all">{user.email}</span>
+            <span className="min-w-52 flex-1 break-all">{user.email}{user.isPrimaryAccount && ' · Principale'}</span>
             <span>{user.role === 'admin' ? 'Amministratore' : user.role === 'contabilita' ? 'Contabilità' : 'Utente'} · {user.active ? 'Attivo' : 'Disattivato'}</span>
             {user.role === 'contabilita' && <AccessoGestionale checked={Boolean(user.accesso_gestionale)} email={user.email}
               onChange={abilitato => aggiornaAccessoGestionale(user, abilitato)} disabled={salvataggioAccount} />}
-            <button className="rounded bg-slate-700 px-3 py-1" type="button" onClick={() => {
+            {!user.isPrimaryAccount && <button className="rounded bg-slate-700 px-3 py-1" type="button" onClick={() => {
               setResetId(user.id); setResetPassword('');
-            }}>Reimposta password</button>
-            {user.id !== me.id && <button className="inline-flex items-center gap-1 rounded bg-red-900/40 px-3 py-1 text-red-200 hover:bg-red-900/70" type="button" onClick={() => deleteUser(user)}><Trash2 className="h-4 w-4" aria-hidden="true" />Elimina</button>}
+            }}>Reimposta password</button>}
+            {!user.isPrimaryAccount && user.id !== me.id && <button className="inline-flex items-center gap-1 rounded bg-red-900/40 px-3 py-1 text-red-200 hover:bg-red-900/70" type="button" onClick={() => deleteUser(user)}><Trash2 className="h-4 w-4" aria-hidden="true" />Elimina</button>}
           </div>)}
         </section>
 

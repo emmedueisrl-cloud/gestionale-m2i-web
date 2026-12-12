@@ -35,7 +35,10 @@ const NuovoPreventivoModal = ({ onClose, onSuccess, appuntamento = null, prevent
   const [loading, setLoading] = useState(false);
   const [alertModal, setAlertModal] = useState({ isOpen: false, type: 'info', title: '', content: '' });
 
+  const isEditing = Boolean(preventivo);
+  const needsBody = isEditing && !savedContent.testo_corpo && preventivo.tipo_prezzo !== 'Extra';
   useEffect(() => {
+    let active = true;
     const fetchClienti = async () => {
       try {
         const data = await recuperaElencoClienti();
@@ -53,17 +56,19 @@ const NuovoPreventivoModal = ({ onClose, onSuccess, appuntamento = null, prevent
     fetch(`${API_URL}/preventivi-proforme`, { credentials: 'same-origin' })
       .then(response => response.ok ? response.json() : Promise.reject(new Error('Impossibile caricare le proforme.')))
       .then(items => {
+        if (!active) return;
         setProforme(items);
-        if (items.length && !preventivo) {
+        if (items.length && !isEditing) {
           setProformaId(String(items[0].id));
           setFormData(previous => ({ ...previous, titolo_documento: items[0].titolo_documento, riga_data: items[0].riga_data, destinatario_label: items[0].destinatario_label, oggetto_label: items[0].oggetto_label, oggetto: previous.tipo_prezzo === 'Extra' ? previous.oggetto : items[0].oggetto, servizi_inclusi: items[0].servizi_inclusi, testo_corpo: previous.tipo_prezzo === 'Extra' ? EXTRA_TEXT : items[0].testo_corpo }));
         }
-        if (items.length && preventivo && !savedContent.testo_corpo && preventivo.tipo_prezzo !== 'Extra') {
-          setFormData(previous => ({ ...previous, testo_corpo: items[0].testo_corpo }));
+        if (items.length && needsBody) {
+          setFormData(previous => previous.testo_corpo ? previous : { ...previous, testo_corpo: items[0].testo_corpo });
         }
       })
       .catch(err => setAlertModal({ isOpen: true, type: 'error', title: 'Proforme non disponibili', content: err.message, primaryAction: { label: 'Chiudi', onClick: () => setAlertModal({ isOpen: false }) } }));
-  }, []);
+    return () => { active = false; };
+  }, [isEditing, needsBody]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;

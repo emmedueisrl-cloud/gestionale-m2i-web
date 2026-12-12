@@ -1,6 +1,6 @@
 import { useNavigate, useLocation } from 'react-router-dom';
 
-const Sidebar = ({ area, isOpen, setIsOpen }) => {
+const Sidebar = ({ area, isOpen, setIsOpen, decorazione }) => {
   const isAccounting = area === 'contabilita';
   const navigate = useNavigate();
   const location = useLocation();
@@ -62,6 +62,7 @@ const Sidebar = ({ area, isOpen, setIsOpen }) => {
         className={`fixed inset-y-0 left-0 z-50 border-r flex flex-col transition-transform duration-300 ease-in-out md:translate-x-0 ${isAccounting ? 'w-56 bg-white border-slate-200' : 'w-80 bg-slate-900 border-slate-800'} ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div className={`flex items-center justify-center h-16 border-b shrink-0 ${isAccounting ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'}`}>
+          {decorazione}
           <h1 className="text-2xl font-black bg-gradient-to-r from-indigo-500 to-indigo-400 bg-clip-text text-transparent tracking-tighter">
             M2I srl
           </h1>

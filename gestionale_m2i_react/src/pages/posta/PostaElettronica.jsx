@@ -132,6 +132,7 @@ export default function PostaElettronica() {
   const [selectedIds, setSelectedIds] = useState(new Set());
   
   // Floating Compose Drawer
+  const sendId = React.useRef(null);
   const [isComposing, setIsComposing] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   
@@ -437,6 +438,7 @@ export default function PostaElettronica() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          operationId: sendId.current,
           destinatario,
           oggetto,
           corpo,
@@ -447,10 +449,9 @@ export default function PostaElettronica() {
       });
       const json = await res.json();
       if (json.success) {
-        showStatus('success', 'E-mail inviata!', json.stato === 'Simulata' 
-          ? 'Simulazione completata con successo (credenziali SMTP non configurate).' 
-          : 'E-mail inviata con successo tramite il server SMTP.');
-        
+        showStatus(json.warning ? 'warning' : 'success', 'E-mail inviata!',
+          json.warning || (json.giaInviata ? 'Messaggio già inviato. Nessun duplicato.' : 'E-mail inviata con successo tramite il server SMTP.'));
+
         // Reset composer
         setDestinatario('');
         setOggetto('');
@@ -467,8 +468,8 @@ export default function PostaElettronica() {
       } else {
         showStatus('error', 'Errore invio', json.error || 'Impossibile completare l\'operazione.');
       }
-    } catch (err) {
-      showStatus('error', 'Errore di connessione', err.message);
+    } catch {
+      showStatus('warning', 'Esito da verificare', 'Controlla la posta inviata prima di creare un nuovo messaggio.');
     }
   };
 
@@ -477,6 +478,7 @@ export default function PostaElettronica() {
     setDestinatario(email.mittente);
     setOggetto(`Risp: ${email.oggetto}`);
     setCorpo(`\n\n--- Il giorno ${new Date(email.data_invio).toLocaleString('it-IT')} <${email.mittente}> ha scritto:\n> ${email.corpo.split('\n').join('\n> ')}`);
+    sendId.current = crypto.randomUUID();
     setIsComposing(true);
     setIsMinimized(false);
   };
@@ -608,6 +610,7 @@ export default function PostaElettronica() {
         {/* Pill Scrivi Button */}
         <button
           onClick={() => {
+            sendId.current = crypto.randomUUID();
             setIsComposing(true);
             setIsMinimized(false);
           }}
@@ -872,7 +875,7 @@ export default function PostaElettronica() {
 
                       {/* Subject and snippet */}
                       <div style={{ display: 'flex', gap: '8px', overflow: 'hidden', fontSize: '13px' }}>
-                        <span style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>{e.oggetto}</span>
+                        <span style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>{e.tipo === 'outgoing' && e.stato !== 'Inviata' && <strong className="text-amber-500">[{e.stato}] </strong>}{e.oggetto}</span>
                         <span style={{ color: '#9ca3af', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           — {e.corpo}
                         </span>
@@ -1011,6 +1014,7 @@ export default function PostaElettronica() {
             <div style={{ padding: '24px 28px', borderBottom: '1px solid var(--border)' }}>
               
               <h2 style={{ fontSize: '22px', fontWeight: 700, color: 'var(--text-primary)', margin: '0 0 16px 0' }}>
+                {selectedEmail.tipo === 'outgoing' && selectedEmail.stato !== 'Inviata' && <strong>[{selectedEmail.stato}] </strong>}
                 {selectedEmail.oggetto}
               </h2>
 
@@ -1310,6 +1314,7 @@ export default function PostaElettronica() {
                     setOggetto(`Inoltra: ${selectedEmail.oggetto}`);
                     setCorpo(`\n\n---------- Messaggio inoltrato ----------\nDa: <${selectedEmail.mittente}>\nData: ${new Date(selectedEmail.data_invio).toLocaleString('it-IT')}\nOggetto: ${selectedEmail.oggetto}\nA: <${selectedEmail.destinatario}>\n\n${selectedEmail.corpo}`);
                     setDestinatario('');
+                    sendId.current = crypto.randomUUID();
                     setIsComposing(true);
                     setIsMinimized(false);
                   }}
