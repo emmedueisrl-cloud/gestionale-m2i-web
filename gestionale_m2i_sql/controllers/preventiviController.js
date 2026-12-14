@@ -1,3 +1,4 @@
+const progressivi = require('./progressivoPreventivi');
 const { knex } = require('../db');
 const path = require('path');
 const fs = require('fs');
@@ -19,6 +20,7 @@ const fonts = {
 pdfmake.setFonts(fonts);
 
 exports.ensurePreventiviIds = async () => {
+  await progressivi.inizializza(knex);
   // Nei database storici l'ID TEXT PRIMARY KEY di SQLite può essere NULL.
   // Ogni preventivo deve avere un ID distinto per poter essere eliminato.
   await knex.raw("UPDATE preventivi SET id = 'PREV_LEGACY_' || lower(hex(randomblob(16))) WHERE id IS NULL OR trim(id) = ''");
@@ -31,7 +33,10 @@ exports.getAllPreventivi = async (req, res) => {
   try {
     const preventivi = await knex('preventivi as p')
       .leftJoin('appuntamenti_preventivi as a', 'p.appuntamento_id', 'a.id')
-      .select('p.*', 'a.nominativo as appuntamento_nominativo')
+      .leftJoin('clienti as c', 'p.cliente_prospect_id', 'c.id')
+      .select('p.*', 'a.nominativo as appuntamento_nominativo',
+        knex.raw("COALESCE(NULLIF(c.email, ''), a.email) AS email_contatto"),
+        knex.raw("COALESCE(NULLIF(c.telefono, ''), a.telefono) AS telefono_contatto"))
       .orderBy('p.id', 'desc');
     res.json(preventivi);
   } catch (error) {
@@ -54,6 +59,7 @@ exports.getPreventiviByCliente = async (req, res) => {
 };
 
 exports.generatePreventivo = async (req, res) => {
+  let nuovoFile;
   try {
     const previous = req.params.id ? await knex('preventivi').where('id', req.params.id).first() : null;
     if (req.params.id && !previous) return res.status(404).json({ error: 'Preventivo non trovato.' });
@@ -111,142 +117,138 @@ exports.generatePreventivo = async (req, res) => {
       && logoPath.startsWith(rootUploads + path.sep) && /\.(png|jpe?g)$/i.test(logoPath) && fs.existsSync(logoPath);
     const logoImmagine = logoDisponibile ? logoPath : path.join(__dirname, '..', 'public', 'images', 'logo-m2i.png');
 
-    // Genera numero preventivo (es. 2026-001)
-    const year = new Date().getFullYear();
-    const countRow = await knex('preventivi').count('id as c').first();
-    const count = (countRow.c || 0) + 1;
-    const numero_preventivo = previous?.numero_preventivo || `${year}-${String(count).padStart(3, '0')}`;
-    const data_preventivo = previous?.data_preventivo || new Date().toISOString().split('T')[0];
+    const data_preventivo = previous?.data_preventivo || progressivi.dataRoma();
+    const salva = async trx => {
+      const numero_preventivo = previous?.numero_preventivo || await progressivi.prossimoNumero(trx, data_preventivo.slice(0, 4));
+      // Crea la cartella uploads/preventivi se non esiste
+      const uploadDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..'), 'uploads', 'preventivi');
+      if (!fs.existsSync(uploadDir)) {
+        fs.mkdirSync(uploadDir, { recursive: true });
+      }
 
-    // Crea la cartella uploads/preventivi se non esiste
-    const uploadDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..'), 'uploads', 'preventivi');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
+      const dataItaliana = new Date(`${data_preventivo}T12:00:00`).toLocaleDateString('it-IT');
+      const valoriTesto = {
+        cliente: ragione_sociale_prospect,
+        indirizzo: indirizzo_locali || '',
+        oggetto: oggetto || DEFAULT_CONTENT.oggetto,
+        servizi: servizi_inclusi || DEFAULT_CONTENT.servizi_inclusi,
+        tipo_prezzo: tipo_prezzo === 'Extra' ? '' : tipo_prezzo === 'Orario' ? 'orario' : 'mensile',
+        costo: `€ ${costoNumerico.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        numero: numero_preventivo,
+        data: dataItaliana
+      };
+      const testoCompilato = testoM2i(renderBody(corpo, valoriTesto)).replace(/servizio {2,}/g, 'servizio ');
+      const titoloCompilato = renderBody(titolo_documento || DEFAULT_CONTENT.titolo_documento, valoriTesto);
+      const dataCompilata = renderBody(riga_data || DEFAULT_CONTENT.riga_data, valoriTesto).replace(/^Roma,\s*/i, `${luogoM2i}, `);
+      const destinatarioCompilato = renderBody(destinatario_label || DEFAULT_CONTENT.destinatario_label, valoriTesto);
+      const oggettoCompilato = renderBody(oggetto_label || DEFAULT_CONTENT.oggetto_label, valoriTesto);
 
-    const dataItaliana = new Date(`${data_preventivo}T12:00:00`).toLocaleDateString('it-IT');
-    const valoriTesto = {
-      cliente: ragione_sociale_prospect,
-      indirizzo: indirizzo_locali || '',
-      oggetto: oggetto || DEFAULT_CONTENT.oggetto,
-      servizi: servizi_inclusi || DEFAULT_CONTENT.servizi_inclusi,
-      tipo_prezzo: tipo_prezzo === 'Extra' ? '' : tipo_prezzo === 'Orario' ? 'orario' : 'mensile',
-      costo: `€ ${costoNumerico.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      numero: numero_preventivo,
-      data: dataItaliana
-    };
-    const testoCompilato = testoM2i(renderBody(corpo, valoriTesto)).replace(/servizio {2,}/g, 'servizio ');
-    const titoloCompilato = renderBody(titolo_documento || DEFAULT_CONTENT.titolo_documento, valoriTesto);
-    const dataCompilata = renderBody(riga_data || DEFAULT_CONTENT.riga_data, valoriTesto).replace(/^Roma,\s*/i, `${luogoM2i}, `);
-    const destinatarioCompilato = renderBody(destinatario_label || DEFAULT_CONTENT.destinatario_label, valoriTesto);
-    const oggettoCompilato = renderBody(oggetto_label || DEFAULT_CONTENT.oggetto_label, valoriTesto);
-
-    // Costruisci il docDefinition per pdfmake
-    const docDefinition = {
-      defaultStyle: {
-        font: 'Helvetica',
-        fontSize: 12,
-        lineHeight: 1.5,
-        color: '#333333'
-      },
-      content: [
-        {
-          columns: [
-            { image: logoImmagine, width: 130, alignment: 'left' },
-            {
-              text: [
-                { text: `${titoloCompilato}\n`, fontSize: 14, bold: true, color: '#004aad' },
-                { text: dataCompilata, fontSize: 10, italics: true, color: '#555' }
-              ],
-              alignment: 'right', margin: [0, 10, 0, 0]
-            }
-          ],
-          margin: [0, 0, 0, 15]
+      // Costruisci il docDefinition per pdfmake
+      const docDefinition = {
+        defaultStyle: {
+          font: 'Helvetica',
+          fontSize: 12,
+          lineHeight: 1.5,
+          color: '#333333'
         },
-        {
-          text: [
-            { text: `${destinatarioCompilato}\n`, italics: true, fontSize: 10, color: '#555' },
-            { text: `${ragione_sociale_prospect}\n`, bold: true, fontSize: 12 },
-            { text: indirizzo_locali || '', fontSize: 10, color: '#555' }
-          ],
-          alignment: 'right', margin: [0, 0, 0, 20]
-        },
-        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: '#004aad' }], margin: [0, 0, 0, 5] },
-        {
-          text: [{ text: `${oggettoCompilato} `, bold: true, color: '#004aad' }, { text: oggetto || DEFAULT_CONTENT.oggetto }],
-          margin: [0, 5, 0, 5], fontSize: 14
-        },
-        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: '#004aad' }], margin: [0, 0, 0, 20] },
-        ...(!corpo.includes('{{costo}}') ? [{ text: `Costo del servizio${valoriTesto.tipo_prezzo ? ` ${valoriTesto.tipo_prezzo}` : ''}: ${valoriTesto.costo}`, bold: true, margin: [0, 0, 0, 14] }] : []),
-        ...testoCompilato.split(/\n\s*\n/).filter(Boolean).map(paragrafo => ({ text: paragrafo.trim(), margin: [0, 0, 0, 14] }))
-      ],
-      footer: function(currentPage, pageCount) {
-        return {
-          table: {
-            widths: ['*'],
-            body: [
-              [
-                {
-                  text: 'Contatti & Dati Societari',
-                  bold: true,
-                  color: 'white',
-                  fillColor: '#004aad',
-                  margin: [40, 5, 40, 5],
-                  fontSize: 14
-                }
-              ],
-              [
-                {
-                  columns: [
-                    {
-                      width: '33%',
-                      text: [
-                        { text: 'Telefono & Email:\n', bold: true, color: '#004aad', fontSize: 10 },
-                        { text: [tel, em, pec].filter(Boolean).join('\n'), fontSize: 10 }
-                      ],
-                      margin: [40, 10, 0, 10]
-                    },
-                    {
-                      width: '33%',
-                      text: [
-                        { text: 'Sede legale:\n', bold: true, color: '#004aad', fontSize: 10 },
-                        { text: `${sedeLegale}`, fontSize: 10 }
-                      ],
-                      margin: [0, 10, 10, 10]
-                    },
-                    {
-                      width: '34%',
-                      text: [
-                        { text: 'Dati Societari:\n', bold: true, color: '#004aad', fontSize: 10 },
-                        { text: [piva && `P.IVA / C.F.: ${piva}`, rea && `REA: ${rea}`,
-                          capSoc && `Cap. Soc.: € ${capSoc}`].filter(Boolean).join('\n'), fontSize: 10 }
-                      ],
-                      margin: [0, 10, 40, 10]
-                    }
-                  ],
-                  fillColor: '#f2f9ff'
-                }
-              ]
-            ]
+        content: [
+          {
+            columns: [
+              { image: logoImmagine, width: 130, alignment: 'left' },
+              {
+                text: [
+                  { text: `${titoloCompilato}\n`, fontSize: 14, bold: true, color: '#004aad' },
+                  { text: dataCompilata, fontSize: 10, italics: true, color: '#555' }
+                ],
+                alignment: 'right', margin: [0, 10, 0, 0]
+              }
+            ],
+            margin: [0, 0, 0, 15]
           },
-          layout: 'noBorders'
-        };
-      },
-      pageMargins: [40, 40, 40, 140]
-    };
+          {
+            text: [
+              { text: `${destinatarioCompilato}\n`, italics: true, fontSize: 10, color: '#555' },
+              { text: `${ragione_sociale_prospect}\n`, bold: true, fontSize: 12 },
+              { text: indirizzo_locali || '', fontSize: 10, color: '#555' }
+            ],
+            alignment: 'right', margin: [0, 0, 0, 20]
+          },
+          { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: '#004aad' }], margin: [0, 0, 0, 5] },
+          {
+            text: [{ text: `${oggettoCompilato} `, bold: true, color: '#004aad' }, { text: oggetto || DEFAULT_CONTENT.oggetto }],
+            margin: [0, 5, 0, 5], fontSize: 14
+          },
+          { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: '#004aad' }], margin: [0, 0, 0, 20] },
+          ...(!corpo.includes('{{costo}}') ? [{ text: `Costo del servizio${valoriTesto.tipo_prezzo ? ` ${valoriTesto.tipo_prezzo}` : ''}: ${valoriTesto.costo}`, bold: true, margin: [0, 0, 0, 14] }] : []),
+          ...testoCompilato.split(/\n\s*\n/).filter(Boolean).map(paragrafo => ({ text: paragrafo.trim(), margin: [0, 0, 0, 14] }))
+        ],
+        footer: function(currentPage, pageCount) {
+          return {
+            table: {
+              widths: ['*'],
+              body: [
+                [
+                  {
+                    text: 'Contatti & Dati Societari',
+                    bold: true,
+                    color: 'white',
+                    fillColor: '#004aad',
+                    margin: [40, 5, 40, 5],
+                    fontSize: 14
+                  }
+                ],
+                [
+                  {
+                    columns: [
+                      {
+                        width: '33%',
+                        text: [
+                          { text: 'Telefono & Email:\n', bold: true, color: '#004aad', fontSize: 10 },
+                          { text: [tel, em, pec].filter(Boolean).join('\n'), fontSize: 10 }
+                        ],
+                        margin: [40, 10, 0, 10]
+                      },
+                      {
+                        width: '33%',
+                        text: [
+                          { text: 'Sede legale:\n', bold: true, color: '#004aad', fontSize: 10 },
+                          { text: `${sedeLegale}`, fontSize: 10 }
+                        ],
+                        margin: [0, 10, 10, 10]
+                      },
+                      {
+                        width: '34%',
+                        text: [
+                          { text: 'Dati Societari:\n', bold: true, color: '#004aad', fontSize: 10 },
+                          { text: [piva && `P.IVA / C.F.: ${piva}`, rea && `REA: ${rea}`,
+                            capSoc && `Cap. Soc.: € ${capSoc}`].filter(Boolean).join('\n'), fontSize: 10 }
+                        ],
+                        margin: [0, 10, 40, 10]
+                      }
+                    ],
+                    fillColor: '#f2f9ff'
+                  }
+                ]
+              ]
+            },
+            layout: 'noBorders'
+          };
+        },
+        pageMargins: [40, 40, 40, 140]
+      };
 
-    // Gli altri generatori PDF modificano i font globali di pdfmake.
-    pdfmake.addFonts(fonts);
-    const pdfDoc = pdfmake.createPdf(docDefinition);
-    
-    // Nome file sicuro
-    const safeName = ragione_sociale_prospect.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    const fileName = `${numero_preventivo}_${safeName}_${crypto.randomUUID()}.pdf`;
-    const filePath = path.join(uploadDir, fileName);
-    
-    try {
+      // Gli altri generatori PDF modificano i font globali di pdfmake.
+      pdfmake.addFonts(fonts);
+      const pdfDoc = pdfmake.createPdf(docDefinition);
+
+      // Nome file sicuro
+      const safeName = ragione_sociale_prospect.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+      const fileName = `${numero_preventivo}_${safeName}_${crypto.randomUUID()}.pdf`;
+      const filePath = path.join(uploadDir, fileName);
+
       const buffer = await pdfDoc.getBuffer();
-      fs.writeFileSync(filePath, buffer);
+      await fs.promises.writeFile(filePath, buffer, { flag: 'wx' });
+      nuovoFile = filePath;
       
       // Salva nel db
       const allegato_url = `/uploads/preventivi/${fileName}`;
@@ -270,24 +272,22 @@ exports.generatePreventivo = async (req, res) => {
 
       if (previous) {
         const { id, ...changes } = insertData;
-        await knex('preventivi').where('id', id).update(changes);
-        if (previous.allegato_preventivo && /^\/uploads\/preventivi\/[A-Za-z0-9._-]+\.pdf$/.test(previous.allegato_preventivo)) {
-          const inUse = await knex('preventivi').where('allegato_preventivo', previous.allegato_preventivo).first('id');
-          if (!inUse) await fs.promises.rm(path.join(uploadDir, path.basename(previous.allegato_preventivo)), { force: true }).catch(error => console.error('Vecchio PDF non eliminato:', error));
-        }
+        await trx('preventivi').where('id', id).update(changes);
       } else {
-        await knex('preventivi').insert(insertData);
+        await trx('preventivi').insert(insertData);
       }
+      return insertData;
+    };
 
-      res.status(previous ? 200 : 201).json({ message: previous ? 'Preventivo aggiornato' : 'Preventivo generato con successo', data: insertData });
-    } catch (err) {
-      console.error("Errore durante la generazione e salvataggio del PDF:", err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "Errore durante la generazione del preventivo." });
-      }
+    const data = await knex.transaction(salva);
+    nuovoFile = null;
+    if (previous && /^\/uploads\/preventivi\/[A-Za-z0-9._-]+\.pdf$/.test(previous.allegato_preventivo || '')) {
+      const inUse = await knex('preventivi').where('allegato_preventivo', previous.allegato_preventivo).first('id');
+      if (!inUse) await fs.promises.rm(path.join(rootUploads, 'preventivi', path.basename(previous.allegato_preventivo)), { force: true }).catch(error => console.error('Vecchio PDF non eliminato:', error));
     }
-
+    res.status(previous ? 200 : 201).json({ message: previous ? 'Preventivo aggiornato' : 'Preventivo generato con successo', data });
   } catch (error) {
+    if (nuovoFile) await fs.promises.rm(nuovoFile, { force: true }).catch(err => console.error('Pulizia PDF:', err));
     console.error("Errore generatePreventivo:", error);
     res.status(500).json({ error: error.message });
   }

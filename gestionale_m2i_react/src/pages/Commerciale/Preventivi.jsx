@@ -1,3 +1,4 @@
+import { AzioniInvio, EmailPreventivo } from './InvioPreventivo';
 import React, { useState, useEffect } from 'react';
 import { ArrowDown, ArrowDownUp, ArrowUp, Plus, FileText, Search, Download, Trash2, CalendarDays, Upload, X, Pencil } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -93,6 +94,7 @@ const Preventivi = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [preventivoInModifica, setPreventivoInModifica] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
   const [proformeOpen, setProformeOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [ordinamentoPreventivi, setOrdinamentoPreventivi] = useState(null);
@@ -178,6 +180,7 @@ const Preventivi = () => {
         </div>
         
         <div className="flex flex-wrap gap-2">
+        <button type="button" className="rounded-xl border border-indigo-500/50 bg-indigo-500/15 px-4 py-3 font-bold text-indigo-100 hover:bg-indigo-500/25" onClick={() => setEmailOpen(true)}>Impostazioni email e WhatsApp</button>
         <button type="button" className="flex items-center gap-2 rounded-xl border border-indigo-500/50 bg-indigo-500/15 px-5 py-3 font-bold text-indigo-100 hover:bg-indigo-500/25" onClick={() => setUploadOpen(true)}><Upload size={18} /> Carica preventivo già fatto</button>
         <button type="button" className="flex items-center gap-2 rounded-xl border border-indigo-500/50 bg-indigo-500/15 px-5 py-3 font-bold text-indigo-100 hover:bg-indigo-500/25" onClick={() => setProformeOpen(true)}><FileText size={18} /> Proforme di testo</button>
         <button 
@@ -230,8 +233,9 @@ const Preventivi = () => {
                     <td className="p-4">{p.appuntamento_id ? <Link to={`/admin/preventivi?sezione=appuntamenti&appuntamento=${p.appuntamento_id}`} className="text-sm font-semibold text-indigo-300 hover:text-indigo-200">{p.appuntamento_nominativo || p.ragione_sociale_prospect}</Link> : <span className="text-slate-500">—</span>}</td>
                     <td className="p-4">
                       <div className="flex gap-2 justify-end">
+                        <AzioniInvio quote={p} />
                         {p.allegato_preventivo && (
-                          <a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}`} download className="p-2 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500 hover:text-white rounded-lg transition-colors border border-indigo-500/20" title="Scarica PDF" aria-label={`Scarica preventivo ${p.numero_preventivo}`}>
+                          <a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}?download=1`} download className="p-2 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500 hover:text-white rounded-lg transition-colors border border-indigo-500/20" title="Scarica PDF" aria-label={`Scarica preventivo ${p.numero_preventivo}`}>
                             <Download size={18} />
                           </a>
                         )}
@@ -247,6 +251,7 @@ const Preventivi = () => {
         </div>
       </div>
 
+      {emailOpen && <EmailPreventivo close={() => setEmailOpen(false)} />}
       {isModalOpen && (
         <NuovoPreventivoModal 
           key={preventivoInModifica?.id || 'nuovo'}

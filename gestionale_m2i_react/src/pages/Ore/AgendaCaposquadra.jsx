@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Calendar, Plus, Trash2, Pencil, Loader2, Clock, Shield, Download, Eraser, Link2, Copy, Sparkles, Paintbrush, Users, MapPin, PackageCheck, Building2, ShoppingCart } from 'lucide-react';
+import { ArrowUp, ArrowDown, Calendar, Plus, Trash2, Pencil, Loader2, Clock, Shield, Download, Eraser, Link2, Copy, Sparkles, Paintbrush, Users, MapPin, PackageCheck, Building2, ShoppingCart } from 'lucide-react';
 import { recuperaElencoDipendenti, impostaCaposquadra } from '../../api/dipendenti';
 import { recuperaElencoClienti } from '../../api/clienti';
-import { recuperaDatiAgenda, salvaImpegnoAgenda, modificaImpegnoAgenda, eliminaImpegnoAgenda, importaProgrammaFissoAgenda, svuotaSettimanaAgenda } from '../../api/ore';
+import { spostaImpegnoAgenda, recuperaDatiAgenda, salvaImpegnoAgenda, modificaImpegnoAgenda, eliminaImpegnoAgenda, importaProgrammaFissoAgenda, svuotaSettimanaAgenda } from '../../api/ore';
 import ModernModal from '../../components/ui/ModernModal';
 import { nomeClienteAgenda } from '../../utils/nomeClienteAgenda';
 import { inizioSettimanaAgenda, trovaSovrapposizioniAgenda } from '../../utils/sovrapposizioniAgenda';
@@ -20,20 +20,8 @@ const SCELTE_IMPEGNO = [
 ];
 const COLORI_IMPEGNO = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
-function CampiImpegno({ impegno, onChange, capisquadra, clienti, error, allowModeChange = false }) {
-  return <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-    <label className="block text-sm font-medium text-slate-200 sm:col-span-2">Tipo di impegno
-      <select value={impegno.tipoImpegno} onChange={event => onChange('tipoImpegno', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
-        <option value="">-- Seleziona il tipo --</option>
-        {TIPI_IMPEGNO.map(tipo => <option key={tipo} value={tipo}>{tipo}</option>)}
-      </select>
-    </label>
-    <label className="block text-sm font-medium text-slate-200">Caposquadra
-      <select value={impegno.idDipendente} onChange={event => onChange('idDipendente', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
-        <option value="">-- Seleziona caposquadra --</option>
-        {capisquadra.map(d => <option key={d.id} value={d.id}>{d.nomeCompleto}</option>)}
-      </select>
-    </label>
+function CampiQuando({ impegno, onChange, allowModeChange }) {
+  return <>
     <label className="block text-sm font-medium text-slate-200">Data
       <input type="date" value={impegno.data} onChange={event => onChange('data', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100" />
     </label>
@@ -52,6 +40,24 @@ function CampiImpegno({ impegno, onChange, capisquadra, clienti, error, allowMod
         <input type="time" value={impegno.oraFine || ''} onChange={event => onChange('oraFine', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100" />
       </label>
     </>}
+  </>;
+}
+
+function CampiImpegno({ impegno, onChange, capisquadra, clienti, error, allowModeChange = false }) {
+  return <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+    <label className="block text-sm font-medium text-slate-200 sm:col-span-2">Tipo di impegno
+      <select value={impegno.tipoImpegno} onChange={event => onChange('tipoImpegno', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
+        <option value="">-- Seleziona il tipo --</option>
+        {TIPI_IMPEGNO.map(tipo => <option key={tipo} value={tipo}>{tipo}</option>)}
+      </select>
+    </label>
+    <label className="block text-sm font-medium text-slate-200">Caposquadra
+      <select value={impegno.idDipendente} onChange={event => onChange('idDipendente', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
+        <option value="">-- Seleziona caposquadra --</option>
+        {capisquadra.map(d => <option key={d.id} value={d.id}>{d.nomeCompleto}</option>)}
+      </select>
+    </label>
+    <CampiQuando impegno={impegno} onChange={onChange} allowModeChange={allowModeChange} />
     {impegno.tipoImpegno === 'Sopralluogo' ? <>
       <label className="block text-sm font-medium text-slate-200 sm:col-span-2">Attività
         <input type="text" value={impegno.attivita || ''} onChange={event => onChange('attivita', event.target.value)} maxLength={300} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100" />
@@ -93,19 +99,20 @@ export default function AgendaCaposquadra() {
   const [isGestioneCapisquadraOpen, setIsGestioneCapisquadraOpen] = useState(false);
   const [isToggling, setIsToggling] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [publicToken, setPublicToken] = useState('');
-  const [linkMessage, setLinkMessage] = useState('');
-  
-  const [idDipendente, setIdDipendente] = useState(() => searchParams.get('dipendente') || 'all');
+  const [idDipendente, setIdDipendente] = useState(() => searchParams.get('dipendente') || '');
   // Gestione data: lunedì della settimana in visualizzazione
   const [dataInizioSettimana, setDataInizioSettimana] = useState('');
   
-  const [impegni, setImpegni] = useState([]);
+  const [agenda, setAgenda] = useState(null);
+  const vista = idDipendente + ':' + dataInizioSettimana;
+  const impegni = agenda?.vista === vista ? agenda.impegni : [];
+  const richiesta = React.useRef(0);
   const [modalState, setModalState] = useState({ isOpen: false, type: '', message: '' });
 
   // Nuovo impegno
   const [isSceltaImpegnoOpen, setIsSceltaImpegnoOpen] = useState(false);
   const [tipoScelto, setTipoScelto] = useState('');
+  const [duplicazione, setDuplicazione] = useState(false);
   const [nuovoImpegno, setNuovoImpegno] = useState(null);
   const [addError, setAddError] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -115,10 +122,6 @@ export default function AgendaCaposquadra() {
   const [sovrapposizione, setSovrapposizione] = useState(null);
 
   useEffect(() => {
-    fetch(`${import.meta.env.VITE_API_URL || ''}/api/agenda-public-link`, { credentials: 'same-origin' })
-      .then(response => response.ok ? response.json() : Promise.reject(new Error('Link non disponibile')))
-      .then(result => setPublicToken(result.token))
-      .catch(() => setLinkMessage('Link pubblico non disponibile.'));
     // Imposta dataInizioSettimana al lunedì della settimana corrente
     const requestedDate = linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? new Date(`${linkedDate}T12:00:00`) : null;
     const today = requestedDate && !Number.isNaN(requestedDate.getTime()) ? requestedDate : new Date();
@@ -135,6 +138,7 @@ export default function AgendaCaposquadra() {
           recuperaElencoClienti()
         ]);
         setDipendenti(dips || []);
+        setIdDipendente(current => current || dips?.find(d => d.is_caposquadra === 1)?.id || 'all');
         setClienti(clis || []);
       } catch (err) {
         console.error(err);
@@ -149,25 +153,27 @@ export default function AgendaCaposquadra() {
     if (idDipendente && dataInizioSettimana) {
       caricaAgenda();
     } else {
-      setImpegni([]);
+      setAgenda(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idDipendente, dataInizioSettimana]);
 
   async function caricaAgenda() {
+    const numero = ++richiesta.current;
     setIsLoading(true);
     try {
       const dati = await recuperaDatiAgenda(idDipendente, dataInizioSettimana);
-      setImpegni(dati || []);
+      if (numero === richiesta.current) setAgenda({ vista, impegni: dati || [] });
     } catch (err) {
       console.error(err);
       setModalState({ isOpen: true, type: 'error', message: 'Errore nel caricamento dell\'agenda.' });
     } finally {
-      setIsLoading(false);
+      if (numero === richiesta.current) setIsLoading(false);
     }
   }
 
   const apriAggiungi = () => {
+    setDuplicazione(false);
     setTipoScelto('');
     setIsSceltaImpegnoOpen(true);
   };
@@ -178,7 +184,11 @@ export default function AgendaCaposquadra() {
     setIsSceltaImpegnoOpen(false);
   };
 
-  const aggiornaAggiungi = (campo, valore) => setNuovoImpegno(prev => ({ ...prev, [campo]: valore }));
+  const aggiornaCampo = (prev, campo, valore) => campo === 'senzaOrario'
+    ? (prev.senzaOrario === valore ? prev : { ...prev, senzaOrario: valore, oraInizio: valore ? '' : '08:00', oraFine: '' })
+    : { ...prev, [campo]: valore };
+
+  const aggiornaAggiungi = (campo, valore) => setNuovoImpegno(prev => aggiornaCampo(prev, campo, valore));
 
   const mostraImpegno = async imp => {
     const lunedi = inizioSettimanaAgenda(imp.data);
@@ -217,6 +227,10 @@ export default function AgendaCaposquadra() {
   };
 
   const handleAggiungi = async () => {
+    if (duplicazione && !nuovoImpegno?.data) {
+      setAddError('Scegli il giorno della copia.');
+      return;
+    }
     if (!nuovoImpegno?.tipoImpegno || !nuovoImpegno.idDipendente || !nuovoImpegno.data || (!nuovoImpegno.senzaOrario && !nuovoImpegno.oraInizio)) {
       setAddError('Compila tipo, caposquadra, data e, se previsto, ora di inizio.');
       return;
@@ -226,6 +240,19 @@ export default function AgendaCaposquadra() {
       return;
     }
     await salvaConControlloOrario(nuovoImpegno, 'aggiungi');
+  };
+
+  const [spostamento, setSpostamento] = useState(false);
+  const sposta = async (imp, direzione) => {
+    setSpostamento(true);
+    try {
+      await spostaImpegnoAgenda(imp.id, imp.idDipendente, imp.data, direzione);
+      await caricaAgenda();
+    } catch (err) {
+      setModalState({ isOpen: true, type: 'error', message: err.message || 'Spostamento non riuscito.' });
+    } finally {
+      setSpostamento(false);
+    }
   };
 
   const handleElimina = async (idImpegno) => {
@@ -238,18 +265,24 @@ export default function AgendaCaposquadra() {
     }
   };
 
-  const apriModifica = imp => {
-    setEditError('');
-    setImpegnoInModifica({
-      id: imp.id, idDipendente: imp.idDipendente, data: imp.data, tipoImpegno: imp.tipoImpegno || '',
-      senzaOrario: Boolean(imp.senzaOrario), oraInizio: imp.oraInizio, oraFine: imp.oraFine || '',
-      idCliente: imp.idCliente || '', attivita: imp.attivita || '', nomeReferente: imp.nomeReferente || '', indirizzo: imp.indirizzo || '', luogoAcquisto: imp.luogoAcquisto || '', colore: imp.colore || '#4f46e5', note: imp.note || ''
-    });
+  const campiDaImpegno = imp => ({
+    idDipendente: imp.idDipendente, data: imp.data, tipoImpegno: imp.tipoImpegno || '',
+    senzaOrario: Boolean(imp.senzaOrario), oraInizio: imp.oraInizio, oraFine: imp.oraFine || '',
+    idCliente: imp.idCliente || '', attivita: imp.attivita || '', nomeReferente: imp.nomeReferente || '', indirizzo: imp.indirizzo || '', luogoAcquisto: imp.luogoAcquisto || '', colore: imp.colore || '#4f46e5', note: imp.note || ''
+  });
+
+  const apriDuplica = imp => {
+    setAddError('');
+    setDuplicazione(true);
+    setNuovoImpegno({ ...campiDaImpegno(imp), data: '' });
   };
 
-  const aggiornaModifica = (campo, valore) => setImpegnoInModifica(prev => campo === 'senzaOrario'
-    ? (prev.senzaOrario === valore ? prev : { ...prev, senzaOrario: valore, oraInizio: valore ? '' : '08:00', oraFine: '' })
-    : { ...prev, [campo]: valore });
+  const apriModifica = imp => {
+    setEditError('');
+    setImpegnoInModifica({ id: imp.id, ...campiDaImpegno(imp) });
+  };
+
+  const aggiornaModifica = (campo, valore) => setImpegnoInModifica(prev => aggiornaCampo(prev, campo, valore));
 
   const handleModifica = async () => {
     if (!impegnoInModifica) return;
@@ -289,6 +322,7 @@ export default function AgendaCaposquadra() {
       await impostaCaposquadra(id, !currentState);
       const dips = await recuperaElencoDipendenti();
       setDipendenti(dips || []);
+      if (currentState && idDipendente === id) setIdDipendente(dips.find(d => d.is_caposquadra === 1)?.id || 'all');
     } catch (err) {
       console.error(err);
       setModalState({ isOpen: true, type: 'error', message: 'Errore durante l\'aggiornamento.' });
@@ -330,16 +364,8 @@ export default function AgendaCaposquadra() {
   };
 
   const capisquadra = dipendenti.filter(d => d.is_caposquadra === 1);
-  const publicUrl = publicToken ? `${window.location.origin}/agenda/${publicToken}` : '';
-
-  const copiaLink = async () => {
-    try {
-      await navigator.clipboard.writeText(publicUrl);
-      setLinkMessage('Link copiato. Chi lo possiede può visualizzare gli impegni.');
-    } catch {
-      setLinkMessage('Copia il link dal campo qui sotto.');
-    }
-  };
+  const selezionato = capisquadra.find(d => d.id === idDipendente);
+  const colori = new Map(capisquadra.map((d, index) => [d.id, `hsl(${(index * 137.5 + 195) % 360} 85% 75%)`]));
 
   return (
     <div className="p-6 w-full mx-auto">
@@ -359,16 +385,6 @@ export default function AgendaCaposquadra() {
           <button type="button" onClick={apriAggiungi} className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500">
             <Plus className="h-4 w-4" /> Aggiungi impegno
           </button>
-          <select 
-            value={idDipendente} 
-            onChange={(e) => setIdDipendente(e.target.value)}
-            className="p-2 bg-slate-800 border border-slate-600 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 min-w-[250px] shadow-sm"
-          >
-            <option value="all">Tutti i caposquadra</option>
-            {capisquadra.map(d => (
-              <option key={d.id} value={d.id}>{d.nomeCompleto} ({d.id})</option>
-            ))}
-          </select>
           <button
             onClick={() => setIsGestioneCapisquadraOpen(true)}
             className="p-2 bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 rounded-xl hover:bg-indigo-600/30 transition-colors"
@@ -379,14 +395,19 @@ export default function AgendaCaposquadra() {
         </div>
       </div>
 
-      <div className="mb-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-indigo-100"><Link2 className="h-4 w-4" /> Agenda pubblica per i caposquadra <span className="font-normal text-slate-400">· sola lettura</span></div>
-          <button type="button" onClick={copiaLink} disabled={!publicUrl} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Copy className="h-4 w-4" /> Copia link</button>
-        </div>
-        {publicUrl && <input aria-label="Link agenda pubblica" readOnly onFocus={event => event.target.select()} value={publicUrl} className="mt-3 w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs text-slate-300" />}
-        {linkMessage && <p role="status" className="mt-2 text-xs text-slate-300">{linkMessage}</p>}
-      </div>
+      <nav aria-label="Agende caposquadra" className="mb-4 flex flex-wrap gap-2">
+        {capisquadra.map(d => (
+          <button key={d.id} type="button" aria-pressed={idDipendente === d.id} onClick={() => setIdDipendente(d.id)}
+            className="flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-100 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-600">
+            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: colori.get(d.id) }} />{d.nomeCompleto}
+          </button>
+        ))}
+        <button type="button" aria-pressed={idDipendente === 'all'} onClick={() => setIdDipendente('all')}
+          className="flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-100 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-600">
+          <Users size={16} /> Tutti insieme
+        </button>
+      </nav>
+      {selezionato && <LinkAgenda key={selezionato.id} persona={selezionato} />}
 
       <div className="bg-slate-800 rounded-xl shadow-sm border border-slate-700 overflow-hidden relative">
         {isLoading && (
@@ -442,7 +463,7 @@ export default function AgendaCaposquadra() {
                 {giorniSettimana.map((giorno, idx) => {
                   const formatLocalISODate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
                   const dataStr = formatLocalISODate(giorno);
-                  const impegniGiorno = impegni.filter(i => i.data === dataStr).sort((a, b) => Number(a.senzaOrario) - Number(b.senzaOrario) || a.oraInizio.localeCompare(b.oraInizio));
+                  const impegniGiorno = impegni.filter(i => i.data === dataStr);
                   const isToday = dataStr === formatLocalISODate(new Date());
 
                   return (
@@ -452,9 +473,8 @@ export default function AgendaCaposquadra() {
                         <div className="text-base md:text-lg font-black">{giorno.getDate()}</div>
                       </div>
                       <div className="p-1 md:p-2 space-y-1 md:space-y-2">
-                        {impegniGiorno.map((imp, impIndex) => (
+                        {impegniGiorno.map(imp => (
                           <React.Fragment key={imp.id}>
-                          {imp.senzaOrario && (impIndex === 0 || !impegniGiorno[impIndex - 1].senzaOrario) && <div className="border-t border-slate-600 pt-2 text-[10px] font-bold uppercase tracking-wide text-indigo-200">Da fare in giornata</div>}
                           <div
                             className="p-1.5 md:p-2 rounded border shadow-sm text-[10px] 2xl:text-xs relative group cursor-default break-words"
                             style={{ backgroundColor: `${imp.colore}15`, borderColor: `${imp.colore}40`, borderLeftWidth: '4px', borderLeftColor: imp.colore }}
@@ -464,7 +484,7 @@ export default function AgendaCaposquadra() {
                               <span>{imp.senzaOrario ? 'Senza orario' : `${imp.oraInizio}${imp.oraFine ? ` - ${imp.oraFine}` : ''}`}</span>
                               <span title={imp.tipoImpegno || 'Modifica l’impegno per assegnare un tipo'} className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[9px] font-semibold leading-tight text-indigo-100">{imp.tipoImpegno || 'Da classificare'}</span>
                             </div>
-                            {idDipendente === 'all' && <div className="mb-1 text-[10px] font-bold text-indigo-200 break-words">{imp.nomeCaposquadra}</div>}
+                            {idDipendente === 'all' && <div className="mb-1 rounded px-2 py-1 text-xs font-bold text-slate-950 break-words" style={{ backgroundColor: colori.get(imp.idDipendente) || '#cbd5e1' }}>{imp.nomeCaposquadra}</div>}
                             {imp.tipoImpegno === 'Sopralluogo' && imp.statoAppuntamento && imp.statoAppuntamento !== 'Programmato' && <div className="mb-1 text-[10px] font-semibold text-amber-200">{imp.statoAppuntamento}</div>}
                             <div className="font-medium text-slate-200 leading-tight break-words" style={{ wordBreak: 'break-word', hyphens: 'auto' }}>
                               {imp.tipoImpegno === 'Sopralluogo' ? <>
@@ -476,7 +496,26 @@ export default function AgendaCaposquadra() {
                                   : <span title={imp.cliente}>{nomeClienteAgenda(imp.cliente)}</span>}
                             </div>
                             {imp.note && <div className="text-[9px] 2xl:text-[10px] text-slate-400 mt-1 italic leading-tight break-words">{imp.note}</div>}
-                            <div className="mt-2 flex justify-end gap-1 border-t border-slate-600/50 pt-1">
+                            {imp.senzaOrario && (
+                              <div className="mt-2 flex items-center justify-between gap-1 text-[11px] text-slate-200">
+                                <span>Posizione</span>
+                                <div className="flex gap-1">
+                                  {[-1, 1].map(verso => {
+                                    const titolo = verso < 0 ? 'Sposta su' : 'Sposta giù';
+                                    const Icona = verso < 0 ? ArrowUp : ArrowDown;
+                                    const personali = impegniGiorno.filter(i => i.idDipendente === imp.idDipendente);
+                                    return <button key={verso} type="button" title={titolo} aria-label={titolo}
+                                      disabled={spostamento || !personali[personali.indexOf(imp) + verso]}
+                                      onClick={() => sposta(imp, verso)}
+                                      className="flex h-8 w-9 items-center justify-center rounded bg-slate-700 hover:bg-indigo-600 disabled:opacity-30">
+                                      <Icona size={16} />
+                                    </button>;
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                            <div className="mt-2 flex flex-wrap justify-end gap-1 border-t border-slate-600/50 pt-1">
+                              <button type="button" onClick={() => apriDuplica(imp)} aria-label={`Duplica impegno del ${imp.data}${imp.senzaOrario ? ' senza orario' : ` dalle ${imp.oraInizio}`}`} title="Duplica impegno" className="flex mr-auto h-7 gap-1 px-1 text-[10px] items-center justify-center rounded text-indigo-200 hover:bg-indigo-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"><Copy className="h-3.5 w-3.5" />Duplica</button>
                               <button type="button" onClick={() => apriModifica(imp)} aria-label={`Modifica impegno del ${imp.data}${imp.senzaOrario ? ' senza orario' : ` dalle ${imp.oraInizio}`}`} title="Modifica impegno" className="flex h-7 w-7 items-center justify-center rounded text-indigo-200 hover:bg-indigo-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"><Pencil className="h-3.5 w-3.5" /></button>
                               <button type="button" onClick={() => handleElimina(imp.id)} aria-label={`Elimina impegno del ${imp.data}${imp.senzaOrario ? ' senza orario' : ` dalle ${imp.oraInizio}`}`} title="Elimina impegno" className="flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-red-500/20 hover:text-red-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
                             </div>
@@ -523,13 +562,20 @@ export default function AgendaCaposquadra() {
         isOpen={Boolean(nuovoImpegno) && !sovrapposizione}
         onClose={() => { if (!isAdding) setNuovoImpegno(null); }}
         type={null}
-        title="Aggiungi impegno"
+        title={duplicazione ? 'Duplica impegno' : 'Aggiungi impegno'}
         maxWidth="max-w-xl"
         textAlign="text-left"
-        primaryAction={{ label: isAdding ? 'Salvataggio...' : 'Salva impegno', onClick: handleAggiungi, disabled: isAdding }}
+        primaryAction={{ label: isAdding ? 'Salvataggio...' : duplicazione ? 'Crea copia' : 'Salva impegno', onClick: handleAggiungi, disabled: isAdding }}
         secondaryAction={{ label: 'Annulla', onClick: () => setNuovoImpegno(null), disabled: isAdding }}
       >
-        {nuovoImpegno && <CampiImpegno impegno={nuovoImpegno} onChange={aggiornaAggiungi} capisquadra={capisquadra} clienti={clienti} error={addError} />}
+        {nuovoImpegno && (duplicazione && TIPI_IMPEGNO.includes(nuovoImpegno.tipoImpegno)
+          && (nuovoImpegno.tipoImpegno !== 'Sopralluogo' || [nuovoImpegno.attivita, nuovoImpegno.nomeReferente, nuovoImpegno.indirizzo].every(v => v.trim()))
+          ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <p className="text-sm text-indigo-200 sm:col-span-2">{nuovoImpegno.tipoImpegno} · {capisquadra.find(d => d.id === nuovoImpegno.idDipendente)?.nomeCompleto || nuovoImpegno.idDipendente}</p>
+              <CampiQuando impegno={nuovoImpegno} onChange={aggiornaAggiungi} allowModeChange />
+              {addError && <p role="alert" className="text-sm text-red-400 sm:col-span-2">{addError}</p>}
+            </div>
+          : <CampiImpegno impegno={nuovoImpegno} onChange={aggiornaAggiungi} capisquadra={capisquadra} clienti={clienti} error={addError} allowModeChange={duplicazione} />)}
       </ModernModal>
 
       <ModernModal
@@ -618,4 +664,40 @@ export default function AgendaCaposquadra() {
       />
     </div>
   );
+}
+
+function LinkAgenda({ persona }) {
+  const [url, setUrl] = useState('');
+  const [messaggio, setMessaggio] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${import.meta.env.VITE_API_URL || ''}/api/agenda-public-link?dipendente=${encodeURIComponent(persona.id)}`, {
+      credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+    }).then(response => response.ok ? response.json() : Promise.reject(new Error()))
+      .then(({ token }) => setUrl(`${window.location.origin}/agenda/${token}`))
+      .catch(err => { if (err.name !== 'AbortError') setMessaggio('Link non disponibile.'); });
+    return () => controller.abort();
+  }, [persona.id]);
+
+  async function copiaLink() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setMessaggio(`Link di ${persona.nomeCompleto} copiato.`);
+    } catch {
+      setMessaggio('Copia il link dal campo qui sopra.');
+    }
+  }
+
+  return <div className="mb-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 sm:p-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div className="flex items-center gap-2 text-sm font-semibold text-indigo-100"><Link2 size={16} /> Link di {persona.nomeCompleto}</div>
+        <p className="mt-1 text-xs text-slate-300">Chi ha il link può consultare anche le altre agende, una alla volta, in sola lettura.</p>
+      </div>
+      <button type="button" onClick={copiaLink} disabled={!url} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Copy size={16} /> Copia link</button>
+    </div>
+    {url && <input aria-label="Link agenda personale" readOnly onFocus={event => event.target.select()} value={url} className="mt-3 w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs text-slate-300" />}
+    {messaggio && <p role="status" className="mt-2 text-xs text-slate-300">{messaggio}</p>}
+  </div>;
 }

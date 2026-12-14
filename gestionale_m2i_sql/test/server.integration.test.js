@@ -403,15 +403,25 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.deepEqual((await fetch(`${base}/api/public/appuntamenti/${tokenInserimento}`).then(response => response.json())).appuntamenti, []);
 
     assert.equal((await fetch(`${base}/api/agenda-public-link`)).status, 401);
-    const linkResponse = await fetch(`${base}/api/agenda-public-link`, { headers: { Cookie: cookie } });
-    assert.equal(linkResponse.status, 200);
-    const { token: agendaToken } = await linkResponse.json();
-    assert.match(agendaToken, /^[0-9a-f]{64}$/);
     await new Promise((resolve, reject) => {
       const db = new sqlite3.Database(path.join(temporaryDir, 'gestionale.db'));
       db.exec("UPDATE dipendenti SET is_caposquadra = 1 WHERE id = 'D0001'; INSERT INTO dipendenti (id, cognome, nome, codice_fiscale, data_assunzione, is_caposquadra) VALUES ('D0002', 'Rossi', 'Anna', 'TEST000000000002', '2026-01-01', 1), ('D0003', 'Verdi', 'Luca', 'TEST000000000003', '2026-01-01', 0); INSERT INTO agenda_caposquadra (dipendente_id, data, ora_inizio, ora_fine, note, colore) VALUES ('D0001', '2026-10-05', '08:00', '12:00', 'Sopralluogo', '#4f46e5'), ('D0002', '2026-10-06', '09:00', '11:00', 'Squadra B', '#10b981'), ('D0003', '2026-10-05', '10:00', '12:00', 'Non caposquadra', '#4f46e5'), ('D0001', '2026-10-12', '08:00', '10:00', 'Altra settimana', '#4f46e5');", error => db.close(() => error ? reject(error) : resolve()));
     });
-    const publicAgenda = await fetch(`${base}/api/public/agenda/${agendaToken}?week=2026-10-05`);
+    const linkFor = id => fetch(`${base}/api/agenda-public-link?dipendente=${id}`, { headers: { Cookie: cookie } });
+    assert.equal((await linkFor('D0003')).status, 404);
+    const { token: firstToken } = await (await linkFor('D0001')).json();
+    const { token: agendaToken } = await (await linkFor('D0002')).json();
+    assert.match(agendaToken, /^[0-9a-f]{64}$/);
+    assert.notEqual(firstToken, agendaToken);
+    assert.equal((await (await linkFor('D0001')).json()).token, firstToken);
+    const firstWeek = `${base}/api/public/agenda/${firstToken}?week=2026-10-05`;
+    const other = await (await fetch(firstWeek + '&dipendente=D0002')).json();
+    assert.equal(other.ownerId, 'D0001');
+    assert.equal(other.selectedId, 'D0002');
+    assert.deepEqual(other.impegni.map(i => i.note), ['Squadra B']);
+    assert.equal((await fetch(firstWeek + '&dipendente=all')).status, 404);
+    assert.equal((await fetch(firstWeek + '&dipendente=D0003')).status, 404);
+    const publicAgenda = await fetch(`${base}/api/public/agenda/${firstToken}?week=2026-10-05`);
     assert.equal(publicAgenda.status, 200);
     const publicData = await publicAgenda.json();
     assert.deepEqual(publicData.capisquadra, [{ id: 'D0001', nome: 'Prova Test' }, { id: 'D0002', nome: 'Rossi Anna' }]);
@@ -585,7 +595,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal((await eliminaAgendaMarketing.json()).success, true);
     assert.equal((await fetch(`${base}/api/appuntamenti-preventivi`, { headers: { Cookie: cookie } }).then(response => response.json())).find(item => item.id === idMarketingAgenda)?.agendaImpegnoId, null);
     assert.equal((await fetch(`${base}/api/public/appuntamenti/${tokenInserimento}`).then(response => response.json())).appuntamenti.find(item => item.id === idMarketingAgenda)?.stato, 'Da svolgere');
-    assert.equal(publicData.impegni.length, 2);
+    assert.equal(publicData.impegni.length, 1);
     assert.equal(publicData.impegni[0].note, 'Sopralluogo');
     assert.equal((await fetch(`${base}/api/public/agenda/${'0'.repeat(64)}?week=2026-10-05`)).status, 404);
     assert.equal((await fetch(`${base}/api/public/agenda/${agendaToken}?week=2026-10-06`)).status, 400);
@@ -660,6 +670,14 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const pubblicaConGiornata = (await fetch(`${base}/api/public/agenda/${agendaToken}?week=2026-10-05`).then(response => response.json())).impegni.filter(item => item.data === '2026-10-07');
     assert.equal(pubblicaConGiornata.at(-1)?.id, impegnoSenzaOrario.id);
     assert.equal(pubblicaConGiornata.at(-1)?.senzaOrario, true);
+    const sposta = (id, verso) => runFunction('spostaImpegnoAgenda', id, 'D0002', '2026-10-07', verso);
+    assert.equal((await sposta(impegno.id, 1)).success, false);
+    assert.equal((await sposta(impegnoSenzaOrario.id, -1)).success, true);
+    const ordine = lista => lista.filter(i => i.data === '2026-10-07').map(i => i.id);
+    const atteso = [impegnoSenzaOrario.id, impegno.id];
+    assert.deepEqual(ordine((await runFunction('recuperaDatiAgenda', 'D0002', '2026-10-05')).data), atteso);
+    assert.deepEqual(ordine((await (await fetch(firstWeek + '&dipendente=D0002')).json()).impegni), atteso);
+    assert.equal((await sposta(impegnoSenzaOrario.id, 1)).success, true);
     assert.equal((await runFunction('salvaImpegnoAgenda', { ...daFareInGiornata, senzaOrario: false })).success, false);
     assert.equal((await runFunction('salvaImpegnoAgenda', { ...modifica, indirizzo: '' })).success, false);
     assert.equal((await runFunction('salvaImpegnoAgenda', { ...modifica, tipoImpegno: 'Ufficio', idCliente: 'NON-ESISTE', data: '2026-10-09' })).success, true);
@@ -727,6 +745,11 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     assert.equal((await fetch(`${base}/api/preventivi`, { headers: { Cookie: cookie } }).then(response => response.json())).some(item => item.id === preventivoCaricato.id), true);
     assert.equal((await fetch(`${base}/api/preventivi/${preventivoCaricato.id}`, { method: 'DELETE', headers: { Cookie: cookie } })).status, 204);
     assert.equal(fs.existsSync(path.join(temporaryDir, preventivoCaricato.allegato_preventivo.slice(1))), false);
+    const mailUrl = base + '/api/preventivi-email';
+    assert.equal((await fetch(mailUrl)).status, 401);
+    const mailSettings = await (await fetch(mailUrl, { headers: { Cookie: cookie } })).json();
+    assert.equal(mailSettings.templates.length, 3);
+    assert.equal((await fetch(mailUrl, { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(mailSettings) })).status, 200);
     const proformeUrl = `${base}/api/preventivi-proforme`;
     assert.equal((await fetch(proformeUrl)).status, 401);
     const proformeIniziali = await fetch(proformeUrl, { headers: { Cookie: cookie } }).then(response => response.json());
@@ -741,6 +764,10 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const customQuote = await fetch(`${base}/api/preventivi/generate`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...proformaModificata, ragione_sociale_prospect: 'Cliente sgrosso', indirizzo_locali: 'Via Milano 5', servizi_inclusi: 'Lavaggio profondo', costo_mensile: 450, tipo_prezzo: 'Orario' }) });
     assert.equal(customQuote.status, 201);
     const customQuoteData = (await customQuote.json()).data;
+    const annoOfferta = customQuoteData.data_preventivo.slice(0, 4);
+    assert.equal(customQuoteData.numero_preventivo, annoOfferta + '-001');
+    const downloadOfferta = await fetch(base + customQuoteData.allegato_preventivo + '?download=1', { headers: { Cookie: cookie } });
+    assert.equal(downloadOfferta.headers.get('content-disposition'), 'attachment; filename="' + annoOfferta + '-001 M2I per Cliente sgrosso.pdf"');
     const revisedQuote = await fetch(`${base}/api/preventivi/${customQuoteData.id}`, { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...proformaModificata, ragione_sociale_prospect: 'Cliente sgrosso', indirizzo_locali: 'Via Milano 5', servizi_inclusi: 'Lavaggio extra', costo_mensile: 510, tipo_prezzo: 'Extra', testo_corpo: 'Costo del servizio: {{costo}}. {{servizi}}.' }) });
     assert.equal(revisedQuote.status, 200);
     const revisedData = (await revisedQuote.json()).data;
@@ -757,6 +784,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const prezzoSenzaSegnaposto = await fetch(`${base}/api/preventivi/generate`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...proformaModificata, testo_corpo: 'Pulizia di sgrosso su richiesta.', ragione_sociale_prospect: 'Cliente prezzo', indirizzo_locali: 'Via Roma 1', servizi_inclusi: 'Sgrosso', costo_mensile: 88, tipo_prezzo: 'Orario' }) });
     assert.equal(prezzoSenzaSegnaposto.status, 201);
     const preventivoConPrezzo = (await prezzoSenzaSegnaposto.json()).data;
+    assert.equal(preventivoConPrezzo.numero_preventivo, annoOfferta + '-002');
     const pdfConPrezzo = await parsePdf(Buffer.from(await (await fetch(`${base}${preventivoConPrezzo.allegato_preventivo}`, { headers: { Cookie: cookie } })).arrayBuffer()));
     assert.match(pdfConPrezzo.text, /Costo del servizio orario: € 88,00/);
     assert.equal((await fetch(`${base}/api/preventivi/${preventivoConPrezzo.id}`, { method: 'DELETE', headers: { Cookie: cookie } })).status, 204);
@@ -765,6 +793,7 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
     const generatedQuote = await fetch(`${base}/api/preventivi/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ ragione_sociale_prospect: 'Cliente aggiornato', indirizzo_locali: 'Via Milano 5', servizi_inclusi: 'Pulizia locali', costo_mensile: 250, tipo_prezzo: 'Mensile', appuntamento_id: appointmentId }) });
     assert.equal(generatedQuote.status, 201);
     const generatedQuoteData = (await generatedQuote.json()).data;
+    assert.equal(generatedQuoteData.numero_preventivo, annoOfferta + '-003');
     assert.equal(generatedQuoteData.appuntamento_id, appointmentId);
     assert.equal((await fetch(`${base}/api/preventivi/${generatedQuoteData.id}`, { method: 'DELETE' })).status, 401);
     assert.equal((await fetch(`${base}/api/preventivi/inesistente`, { method: 'DELETE', headers: { Cookie: cookie } })).status, 404);

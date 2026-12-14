@@ -139,10 +139,14 @@ const agendaMigration = knex.schema.hasTable('agenda_caposquadra').then(async ex
       t.text('luogo_acquisto');
       t.text('nominativo_appuntamento');
       t.text('luogo_appuntamento');
+      t.integer('posizione_giorno');
       t.text('note');
     });
     console.log("Tabella agenda_caposquadra creata con successo.");
   } else {
+    if (!await knex.schema.hasColumn('agenda_caposquadra', 'posizione_giorno')) {
+      await knex.schema.alterTable('agenda_caposquadra', t => t.integer('posizione_giorno'));
+    }
     for (const column of ['tipo_impegno', 'attivita', 'nome_referente', 'indirizzo', 'luogo_acquisto', 'nominativo_appuntamento', 'luogo_appuntamento']) {
       if (!await knex.schema.hasColumn('agenda_caposquadra', column)) {
         await knex.schema.alterTable('agenda_caposquadra', t => t.text(column));

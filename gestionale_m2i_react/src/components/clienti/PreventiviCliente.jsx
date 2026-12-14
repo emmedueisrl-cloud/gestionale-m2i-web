@@ -43,7 +43,7 @@ const PreventiviCliente = ({ clienteId }) => {
                   <div className="text-sm text-slate-300">{p.oggetto || 'Preventivo per pulizie ordinarie'} - <strong className="text-indigo-400">€ {Number(p.costo_mensile).toLocaleString('it-IT', {minimumFractionDigits: 2})}</strong></div>
                 </div>
                 {p.allegato_preventivo && (
-                  <a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}`} target="_blank" rel="noreferrer" className="p-2 bg-indigo-500/20 text-indigo-400 rounded-lg hover:bg-indigo-500 hover:text-white transition-colors" title="Scarica PDF">
+                  <a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}?download=1`} download className="p-2 bg-indigo-500/20 text-indigo-400 rounded-lg hover:bg-indigo-500 hover:text-white transition-colors" title="Scarica PDF">
                     <Download size={20} />
                   </a>
                 )}

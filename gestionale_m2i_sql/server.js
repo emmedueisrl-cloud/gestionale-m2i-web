@@ -136,7 +136,7 @@ app.get('/api/public/agenda/:token', async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   if (!validMonday(req.query.week)) return res.status(400).json({ error: 'Settimana non valida.' });
   try {
-    const data = await publicAgenda.getWeek(req.params.token, req.query.week);
+    const data = await publicAgenda.getWeek(req.params.token, req.query.week, req.query.dipendente);
     if (!data) return res.status(404).json({ error: 'Link non valido.' });
     res.json(data);
   } catch (error) {
@@ -244,7 +244,9 @@ app.use('/api', (req, res, next) => {
 app.get('/api/agenda-public-link', async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ token: await publicAgenda.getToken() });
+    const token = await publicAgenda.getToken(req.query.dipendente);
+    if (!token) return res.status(404).json({ error: 'Caposquadra non disponibile.' });
+    res.json({ token });
   } catch (error) {
     res.status(500).json({ error: 'Link non disponibile.' });
   }
@@ -274,6 +276,18 @@ app.post('/api/marketing-notifiche/:id/letto', async (req, res) => {
 });
 app.use('/uploads', auth.requireAuth, (req, res, next) => {
   if (soloContabilita(req.authUser)) return res.status(403).send('Accesso non consentito.');
+  next();
+}, async (req, res, next) => {
+  if (/^\/preventivi\/[^/]+\.pdf$/i.test(req.path)) {
+    const preventivo = await knex('preventivi').where('allegato_preventivo', '/uploads' + req.path)
+      .first('numero_preventivo', 'ragione_sociale_prospect');
+    if (preventivo) {
+      res.attachment(pdfName(preventivo));
+      if (req.query.download !== '1') {
+        res.setHeader('Content-Disposition', res.getHeader('Content-Disposition').replace(/^attachment/, 'inline'));
+      }
+    }
+  }
   next();
 }, express.static(baseUploadPath));
 
@@ -1505,6 +1519,19 @@ app.delete('/api/emails/:id', emailCtrl.deleteEmail);
 app.post('/api/buste-paga/invia-email', emailCtrl.sendBustaPagaEmail);
 // --- PREVENTIVI ROUTES ---
 const preventiviCtrl = require('./controllers/preventiviController');
+const { createService: createQuoteEmail, pdfName } = require('./controllers/preventiviEmail');
+const quoteMail = createQuoteEmail(knex, process.env.DATA_DIR || __dirname);
+const quoteAction = fn => async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try { res.json(await fn(req)); }
+  catch (err) {
+    res.status(err.publicMessage ? 400 : 500).json({ error: err.publicMessage || 'Operazione non riuscita. Controlla lo storico della posta prima di riprovare.' });
+  }
+};
+app.get('/api/preventivi-email', quoteAction(async req => ({ ...await quoteMail.settings(), admin: req.authUser.role === 'admin' })));
+app.put('/api/preventivi-email', auth.requireAdmin, quoteAction(req => quoteMail.save(req.body)));
+app.post('/api/preventivi/:id/whatsapp', quoteAction(req => quoteMail.sendWhatsapp(req.params.id, req.body)));
+app.post('/api/preventivi/:id/email', quoteAction(req => quoteMail.send(req.params.id, req.body)));
 const preventiviProforme = require('./preventivi_proforme');
 app.get('/api/preventivi', preventiviCtrl.getAllPreventivi);
 app.get('/api/preventivi-proforme', async (req, res) => {

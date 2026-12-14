@@ -1,3 +1,4 @@
+import { EmailPreventivo, WhatsApp } from './InvioPreventivo';
 import React, { useState, useEffect } from 'react';
 import { X, FileText, User, MapPin, Euro, Briefcase, ListTodo, Building2 } from 'lucide-react';
 import { recuperaElencoClienti } from '../../api/clienti';
@@ -91,41 +92,38 @@ const NuovoPreventivoModal = ({ onClose, onSuccess, appuntamento = null, prevent
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    
-    try {
+  const [waQuote, setWaQuote] = useState(null);
+  const [compose, setCompose] = useState(false);
+  const contact = clienti.find(c => String(c.id) === String(formData.cliente_prospect_id));
+  const appointment = appuntamenti.find(a => String(a.id) === String(formData.appuntamento_id));
+  async function saveQuote() {
       const res = await fetch(preventivo ? `${API_URL}/preventivi/${encodeURIComponent(preventivo.id)}` : `${API_URL}/preventivi/generate`, {
         method: preventivo ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData)
       });
-      
-      if (res.ok) {
-        onSuccess();
-      } else {
-        const result = await res.json().catch(() => ({}));
-        setAlertModal({
-          isOpen: true,
-          type: 'error',
-          title: 'Errore',
-          content: result.error || 'Errore durante la generazione del preventivo',
-          primaryAction: { label: 'Chiudi', onClick: () => setAlertModal({ isOpen: false }) }
-        });
-      }
-    } catch (err) {
-      console.error(err);
-      setAlertModal({
-        isOpen: true,
-        type: 'error',
-        title: 'Attenzione',
-        content: 'Errore di connessione',
-        primaryAction: { label: 'Chiudi', onClick: () => setAlertModal({ isOpen: false }) }
-      });
-    } finally {
-      setLoading(false);
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.data) throw new Error(result.error || 'Errore durante la generazione del preventivo');
+      return result.data;
+  }
+
+  const handleSubmit = async e => {
+    e.preventDefault();
+    const action = e.nativeEvent.submitter?.value;
+    if (action === 'email') {
+      setCompose(true);
+      return;
     }
+    setLoading(true);
+    try {
+      const quote = await saveQuote();
+      if (action === 'whatsapp') {
+        setWaQuote({ ...quote, telefono_contatto: contact?.telefono || appointment?.telefono || '' });
+      } else onSuccess();
+    } catch (err) {
+      setAlertModal({ isOpen: true, type: 'error', title: 'Errore', content: err.message,
+        primaryAction: { label: 'Chiudi', onClick: () => setAlertModal({ isOpen: false }) } });
+    } finally { setLoading(false); }
   };
 
   return (
@@ -359,7 +357,7 @@ const NuovoPreventivoModal = ({ onClose, onSuccess, appuntamento = null, prevent
 
           </div>
           
-          <div className="p-6 border-t border-slate-700 bg-slate-800 shrink-0 flex justify-end gap-3">
+          <div className="p-3 border-t border-slate-700 bg-slate-800 shrink-0 flex flex-wrap justify-end gap-2 text-sm">
             <button 
               type="button" 
               onClick={onClose} 
@@ -381,9 +379,18 @@ const NuovoPreventivoModal = ({ onClose, onSuccess, appuntamento = null, prevent
                 preventivo ? 'Salva nuova versione PDF' : 'Genera PDF e salva'
               )}
             </button>
+            <button type="submit" value="whatsapp" disabled={loading} className="rounded-xl border border-emerald-500 px-3 py-2 text-sm font-bold text-emerald-200 hover:bg-emerald-600/20">Salva e apri WhatsApp</button>
+            <button type="submit" value="email" disabled={loading} className="rounded-xl border border-indigo-400 px-4 py-2 font-bold text-indigo-100 hover:bg-indigo-500/20">Invia via email</button>
           </div>
         </form>
       </div>
+      {waQuote && <WhatsApp quote={waQuote} close={() => { setWaQuote(null); onSuccess(); }} />}
+      {compose && <EmailPreventivo
+        quote={{ ...formData, numero_preventivo: preventivo?.numero_preventivo, data_preventivo: preventivo?.data_preventivo,
+          email_contatto: contact?.email || appointment?.email || '' }}
+        saveQuote={saveQuote}
+        close={saved => { setCompose(false); if (saved) onSuccess(); }}
+      />}
       <ModernModal 
         {...alertModal}
         onClose={() => setAlertModal({ isOpen: false })}

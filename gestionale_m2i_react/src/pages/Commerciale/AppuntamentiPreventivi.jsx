@@ -1,3 +1,4 @@
+import { AzioniInvio } from './InvioPreventivo';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowDownUp, ArrowUp, CalendarDays, Check, ChevronDown, Clock3, Copy, Download, FilePlus2, FileText, Link2, MapPin, Paperclip, Pencil, Plus, Printer, Search, Trash2, UserRound, X } from 'lucide-react';
@@ -376,8 +377,8 @@ export default function AppuntamentiPreventivi() {
           <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Preventivi collegati</h4>
           {preventivi.filter(p => p.appuntamento_id === a.id).map(p => <div key={p.id} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/60 px-3 py-2 text-sm">
             <span className="font-semibold text-slate-200">{p.numero_preventivo}</span>
-            <div className="flex items-center gap-2">
-              {p.allegato_preventivo && <><a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}`} target="_blank" rel="noreferrer" className="text-indigo-200 hover:text-white">Apri PDF</a><a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}`} download className="flex items-center gap-1 text-indigo-200 hover:text-white"><Download size={15} /> Scarica</a></>}
+            <div className="flex flex-wrap items-center gap-2">
+              {p.allegato_preventivo && <><AzioniInvio quote={p} /><a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}`} target="_blank" rel="noreferrer" className="text-indigo-200 hover:text-white">Apri PDF</a><a href={`${import.meta.env.VITE_API_URL || ''}${p.allegato_preventivo}?download=1`} download className="flex items-center gap-1 text-indigo-200 hover:text-white"><Download size={15} /> Scarica</a></>}
               {p.tipo_prezzo !== 'Allegato' && <button type="button" onClick={() => setQuoteToEdit(p)} className="flex items-center gap-1 text-indigo-200 hover:text-white"><Pencil size={15} /> Modifica</button>}
               <button type="button" onClick={() => linkQuote(p.id, null)} disabled={saving} className="text-xs text-slate-400 hover:text-red-300">Scollega</button>
             </div>

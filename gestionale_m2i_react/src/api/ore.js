@@ -71,6 +71,10 @@ export async function recuperaDatiAgenda(idDipendente, dataLunedi) {
  * Salva un singolo impegno in agenda.
  * @param {Object} imp 
  */
+export function spostaImpegnoAgenda(id, dipendente, data, direzione) {
+  return apiCall('spostaImpegnoAgenda', [id, dipendente, data, direzione]);
+}
+
 export async function salvaImpegnoAgenda(imp) {
   return await apiCall('salvaImpegnoAgenda', [imp]);
 }

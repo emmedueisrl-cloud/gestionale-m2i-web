@@ -1,3 +1,4 @@
+const { ordinaAgenda } = require('../ordine_agenda');
 const { knex, getVal } = require('../db');
 const { registroState, assertRevision } = require('../registro_ore_state');
 const appuntamentiPreventivi = require('../appuntamenti_preventivi');
@@ -360,8 +361,7 @@ module.exports = {
     if (idDipendente === 'all') query.where('d.is_caposquadra', 1).whereNot('d.stato', 'Cessato').where('d.cestinato', 0);
     else query.where('a.dipendente_id', idDipendente);
     const rows = await query;
-      
-    return rows.map(r => ({
+    return ordinaAgenda(rows).map(r => ({
       id: r.id,
       idDipendente: r.dipendente_id,
       nomeCaposquadra: `${r.cognomeCaposquadra || ''} ${r.nomeCaposquadra || ''}`.trim(),
@@ -385,6 +385,26 @@ module.exports = {
       colore: r.colore,
       note: r.note || ""
     }));
+  },
+
+  async spostaImpegnoAgenda(id, dipendente, data, direzione) {
+    if (!Number.isSafeInteger(id) || typeof dipendente !== 'string' || typeof data !== 'string' || ![-1, 1].includes(direzione)) {
+      throw new Error('Spostamento non valido');
+    }
+    return knex.transaction(async trx => {
+      const giorno = ordinaAgenda(await trx('agenda_caposquadra').where({ dipendente_id: dipendente, data }));
+      const indice = giorno.findIndex(r => r.id === id);
+      const destinazione = indice + direzione;
+      if (indice < 0 || giorno[indice].ora_inizio || !giorno[destinazione]) throw new Error('Impegno non spostabile');
+      const [impegno] = giorno.splice(indice, 1);
+      giorno.splice(destinazione, 0, impegno);
+      for (const [posizione, r] of giorno.entries()) {
+        if (!r.ora_inizio && r.posizione_giorno !== posizione) {
+          await trx('agenda_caposquadra').where({ id: r.id }).update({ posizione_giorno: posizione });
+        }
+      }
+      return true;
+    });
   },
 
   async salvaImpegnoAgenda(imp) {
@@ -436,6 +456,9 @@ module.exports = {
         if (!cliente) throw new Error('Cliente non trovato');
       }
       const aggiornati = await trx('agenda_caposquadra').where('id', id).update({
+        posizione_giorno: imp.senzaOrario
+          ? trx.raw('CASE WHEN data = ? AND dipendente_id = ? THEN posizione_giorno ELSE NULL END', [data, imp.idDipendente])
+          : null,
         dipendente_id: imp.idDipendente,
         data,
         ora_inizio: imp.senzaOrario ? '' : imp.oraInizio,
