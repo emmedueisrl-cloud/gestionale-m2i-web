@@ -128,6 +128,27 @@ function weekKey(item) {
   return tipoCommerciale ? tipoCommerciale + ':' + commercialeId : 'none';
 }
 
+function AgendaCard({ item, owner, open }) {
+  const time = item.senzaOrario ? 'In giornata' : item.dataOra.slice(11, 16);
+  const title = [item.nominativo, item.attivita, item.referente]
+    .map(value => value?.trim())
+    .find(value => value && !/^(nessun[oa]?|n\/?d|[-–—])$/i.test(value)) || 'Appuntamento';
+  const person = (owner?.label || item.incaricato || 'Da assegnare').replace(/^(Caposquadra|Commerciale)\s*·\s*/i, '');
+  const location = item.luogo?.trim();
+  const summary = [time, item.stato, title, location, person].filter(Boolean).join(' · ');
+  return <button type="button" onClick={() => open(item)} title={summary} aria-label={'Apri appuntamento · ' + summary}
+    className="grid h-[84px] w-full min-w-0 grid-rows-4 items-center overflow-hidden rounded-lg border-l-[3px] border-solid bg-slate-900 px-2 py-1.5 text-left text-xs leading-4 hover:bg-slate-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-300"
+    style={{ borderColor: owner?.color || '#818cf8' }}>
+    <span className="flex items-center justify-between gap-1">
+      <strong className="shrink-0 text-[13px] text-white">{time}</strong>
+      <span className="truncate text-[11px] text-slate-300">{item.stato}</span>
+    </span>
+    <strong className="truncate text-[13px] text-white">{title}</strong>
+    <span className="truncate text-slate-300">{location}</span>
+    <span className="truncate font-semibold" style={{ color: owner?.color || '#fcd34d' }}>{person}</span>
+  </button>;
+}
+
 function Calendar({ week, setWeek, items, people, refresh, personal = false, initial = 'all', open }) {
   const [filter, setFilter] = useState(initial);
   const days = Array.from({ length: 7 }, (_, i) => shift(week, i));
@@ -150,17 +171,16 @@ function Calendar({ week, setWeek, items, people, refresh, personal = false, ini
       <div className="flex gap-2"><input aria-label="Vai alla data" className="rounded-lg bg-slate-700 px-2 text-sm" type="date" value={week} onChange={e => e.target.value && setWeek(inizioSettimanaAgenda(e.target.value))} />
         <button type="button" className={button} onClick={refresh} aria-label="Aggiorna"><RefreshCw size={16} /></button></div>
     </div>
-    <div className={personal ? 'space-y-4' : 'grid gap-2 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7'}>
+    <div className={personal ? 'space-y-4' : 'grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7'}>
       {days.map(date => {
         const rows = visible.filter(a => a.dataOra.slice(0, 10) === date).sort((a, b) => Number(a.senzaOrario) - Number(b.senzaOrario) || a.dataOra.localeCompare(b.dataOra));
-        return <section key={date} className={'min-w-0 space-y-2 rounded-xl border bg-slate-800/60 p-2 ' + (date === now ? 'border-indigo-400' : 'border-slate-700')}>
-          <h3 className="flex justify-between px-1 py-2 text-sm font-bold capitalize text-indigo-100">{format(date)}<span>{rows.length}</span></h3>
-          {!rows.length && <p className="p-2 text-xs text-slate-400">Nessun appuntamento</p>}
+        return <section key={date} className={'min-w-0 rounded-xl border bg-slate-800/60 ' + (personal ? 'space-y-2 p-2 ' : 'space-y-1 p-1 ') + (date === now ? 'border-indigo-400' : 'border-slate-700')}>
+          <h3 className={'flex justify-between px-1 text-sm font-bold capitalize text-indigo-100 ' + (personal ? 'py-2' : 'py-1')}>{format(date)}<span>{rows.length}</span></h3>
+          {personal && !rows.length && <p className="p-2 text-xs text-slate-400">Nessun appuntamento</p>}
           {rows.map(a => {
-            const owner = map.get(weekKey(a));
-            return <article key={a.id} className="space-y-1 break-words rounded-lg border-l-4 bg-slate-900 p-3 text-sm" style={{ borderColor: owner?.color || '#818cf8' }}>
+            if (!personal) return <AgendaCard key={a.id} item={a} owner={map.get(weekKey(a))} open={open} />;
+            return <article key={a.id} className="space-y-1 break-words rounded-lg border-l-4 bg-slate-900 p-3 text-sm" style={{ borderColor: '#818cf8' }}>
               <div className="flex flex-wrap items-center justify-between gap-1"><strong>{a.senzaOrario ? 'In giornata' : a.dataOra.slice(11, 16)}</strong><span className="text-xs text-slate-300">{a.stato}</span></div>
-              {!personal && <p className="text-xs font-bold" style={{ color: owner?.color || '#fcd34d' }}>{owner?.label || a.incaricato || 'Da assegnare'}</p>}
               <h4 className="font-bold">{a.nominativo}</h4>
               {a.attivita && <p>{a.attivita}</p>}
               {a.luogo && <p className="text-slate-300">{a.luogo}</p>}
@@ -168,7 +188,6 @@ function Calendar({ week, setWeek, items, people, refresh, personal = false, ini
               {a.telefono && <a className="block text-indigo-200 underline" href={'tel:' + a.telefono.replace(/[^\d+]/g, '')}>{a.telefono}</a>}
               {a.email && <a className="block break-all text-indigo-200 underline" href={'mailto:' + a.email}>{a.email}</a>}
               {a.note && <p className="whitespace-pre-wrap pt-1 text-slate-300">{a.note}</p>}
-              {!personal && <button className="pt-2 text-xs font-semibold text-indigo-200 underline" onClick={() => open(a)}>Apri appuntamento</button>}
             </article>;
           })}
         </section>;
