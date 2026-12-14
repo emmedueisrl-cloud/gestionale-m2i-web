@@ -20,8 +20,14 @@ const SCELTE_IMPEGNO = [
 ];
 const COLORI_IMPEGNO = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
-function CampiQuando({ impegno, onChange, allowModeChange }) {
+function CampiPianificazione({ impegno, onChange, capisquadra, allowModeChange }) {
   return <>
+    <label className="block text-sm font-medium text-slate-200">Caposquadra
+      <select value={impegno.idDipendente} onChange={event => onChange('idDipendente', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
+        <option value="">-- Seleziona caposquadra --</option>
+        {capisquadra.map(d => <option key={d.id} value={d.id}>{d.nomeCompleto}</option>)}
+      </select>
+    </label>
     <label className="block text-sm font-medium text-slate-200">Data
       <input type="date" value={impegno.data} onChange={event => onChange('data', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100" />
     </label>
@@ -51,13 +57,7 @@ function CampiImpegno({ impegno, onChange, capisquadra, clienti, error, allowMod
         {TIPI_IMPEGNO.map(tipo => <option key={tipo} value={tipo}>{tipo}</option>)}
       </select>
     </label>
-    <label className="block text-sm font-medium text-slate-200">Caposquadra
-      <select value={impegno.idDipendente} onChange={event => onChange('idDipendente', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100">
-        <option value="">-- Seleziona caposquadra --</option>
-        {capisquadra.map(d => <option key={d.id} value={d.id}>{d.nomeCompleto}</option>)}
-      </select>
-    </label>
-    <CampiQuando impegno={impegno} onChange={onChange} allowModeChange={allowModeChange} />
+    <CampiPianificazione capisquadra={capisquadra} impegno={impegno} onChange={onChange} allowModeChange={allowModeChange} />
     {impegno.tipoImpegno === 'Sopralluogo' ? <>
       <label className="block text-sm font-medium text-slate-200 sm:col-span-2">Attività
         <input type="text" value={impegno.attivita || ''} onChange={event => onChange('attivita', event.target.value)} maxLength={300} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-slate-100" />
@@ -571,8 +571,8 @@ export default function AgendaCaposquadra() {
         {nuovoImpegno && (duplicazione && TIPI_IMPEGNO.includes(nuovoImpegno.tipoImpegno)
           && (nuovoImpegno.tipoImpegno !== 'Sopralluogo' || [nuovoImpegno.attivita, nuovoImpegno.nomeReferente, nuovoImpegno.indirizzo].every(v => v.trim()))
           ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <p className="text-sm text-indigo-200 sm:col-span-2">{nuovoImpegno.tipoImpegno} · {capisquadra.find(d => d.id === nuovoImpegno.idDipendente)?.nomeCompleto || nuovoImpegno.idDipendente}</p>
-              <CampiQuando impegno={nuovoImpegno} onChange={aggiornaAggiungi} allowModeChange />
+              <p className="text-sm text-indigo-200 sm:col-span-2">{nuovoImpegno.tipoImpegno}</p>
+              <CampiPianificazione capisquadra={capisquadra} impegno={nuovoImpegno} onChange={aggiornaAggiungi} allowModeChange />
               {addError && <p role="alert" className="text-sm text-red-400 sm:col-span-2">{addError}</p>}
             </div>
           : <CampiImpegno impegno={nuovoImpegno} onChange={aggiornaAggiungi} capisquadra={capisquadra} clienti={clienti} error={addError} allowModeChange={duplicazione} />)}

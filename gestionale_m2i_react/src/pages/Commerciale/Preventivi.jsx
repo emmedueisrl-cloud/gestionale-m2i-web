@@ -1,3 +1,4 @@
+import { AgendaAppuntamenti } from './AgendaAppuntamenti';
 import { AzioniInvio, EmailPreventivo } from './InvioPreventivo';
 import React, { useState, useEffect } from 'react';
 import { ArrowDown, ArrowDownUp, ArrowUp, Plus, FileText, Search, Download, Trash2, CalendarDays, Upload, X, Pencil } from 'lucide-react';
@@ -94,6 +95,7 @@ const Preventivi = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [preventivoInModifica, setPreventivoInModifica] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [agendaOpen, setAgendaOpen] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const [proformeOpen, setProformeOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -151,6 +153,13 @@ const Preventivi = () => {
         <div><p className="mb-1 text-xs font-bold uppercase tracking-[0.2em] text-indigo-300">Area commerciale</p><h1 className="text-2xl font-extrabold tracking-tight text-slate-50 sm:text-3xl">Appuntamenti e preventivi</h1></div>
       </div>
 
+      <div className="mb-4 flex justify-end">
+        <button type="button" className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-500" onClick={() => setAgendaOpen(true)}><CalendarDays size={18} /> Agenda appuntamenti</button>
+      </div>
+      {agendaOpen && <AgendaAppuntamenti close={() => setAgendaOpen(false)} open={a => {
+        setAgendaOpen(false);
+        setSearchParams({ sezione: 'appuntamenti', appuntamento: String(a.id) });
+      }} />}
       <div role="tablist" aria-label="Sezioni appuntamenti e preventivi" className="mb-7 grid gap-3 rounded-2xl border border-slate-700/80 bg-slate-800/40 p-2 sm:grid-cols-2">
         <button type="button" role="tab" id="tab-appuntamenti" aria-controls="panel-appuntamenti" aria-selected={activeTab === 'appuntamenti'} onClick={() => apriSezione('appuntamenti')} className={`flex items-center gap-4 rounded-xl border px-5 py-4 text-left transition-all ${activeTab === 'appuntamenti' ? 'border-indigo-400/60 bg-indigo-500/20 text-white shadow-lg shadow-indigo-950/20' : 'border-transparent bg-slate-800/60 text-slate-200 hover:border-slate-600 hover:bg-slate-700/70'}`}>
           <CalendarDays className="h-7 w-7 shrink-0 text-indigo-300" />

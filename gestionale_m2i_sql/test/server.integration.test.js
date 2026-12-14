@@ -628,6 +628,53 @@ test('server reale: SQLite, login, privilegi, logout e funzioni di test non espo
       assert.equal(response.status, 200);
       return response.json();
     };
+    // La notifica non è necessaria per assegnare o spostare un appuntamento.
+    const salesApi = (route, method = 'GET', body) => fetch(base + '/api/' + route, {
+      method, headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    assert.equal((await fetch(base + '/api/commerciali-agenda')).status, 401);
+    for (const nome of ['Ada', 'Piero']) {
+      assert.equal((await salesApi('commerciali-agenda', 'POST', { nome, cognome: 'Test', telefono: '333', email: 'test@example.com' })).status, 200);
+    }
+    const [ada, piero] = await (await salesApi('commerciali-agenda')).json();
+    assert.notEqual(ada.token, piero.token);
+    const salesWeek = person => fetch(base + '/api/public/agenda-commerciale/' + person.token + '?week=2026-10-05');
+    const salesItems = async person => (await (await salesWeek(person)).json()).items.map(a => a.id);
+    const salesQuote = await (await salesApi('appuntamenti-preventivi', 'POST', { ...appuntamento, tipoCommerciale: 'commerciale', commercialeId: ada.id })).json();
+    assert.deepEqual(await salesItems(ada), [salesQuote.id]);
+    assert.deepEqual(await salesItems(piero), []);
+    const agendaWeek = async week => (await salesApi('agenda-appuntamenti?week=' + week)).json();
+    const teamOverview = await agendaWeek('2026-10-05');
+    assert.equal(teamOverview.items.find(a => a.id === salesQuote.id).commercialeAgendaId, ada.id);
+    assert.ok(teamOverview.people.some(p => p.key === 'caposquadra:D0001'));
+    assert.ok(teamOverview.people.some(p => p.key === 'commerciale:' + ada.id));
+    assert.equal((await agendaWeek('2026-10-12')).items.some(a => a.id === salesQuote.id), false);
+    const salesPath = 'appuntamenti-preventivi/' + salesQuote.id;
+    const moveTo = (tipoCommerciale, commercialeId) => salesApi(salesPath + '/assegna', 'POST', { tipoCommerciale, commercialeId });
+    const moved = await (await moveTo('caposquadra', 'D0001')).json();
+    assert.ok(moved.agendaImpegnoId);
+    assert.deepEqual(await salesItems(ada), []);
+    assert.equal((await (await moveTo('caposquadra', 'D0002')).json()).agendaImpegnoId, moved.agendaImpegnoId);
+    const crewWeek = async id => (await runFunction('recuperaDatiAgenda', id, '2026-10-05')).data.filter(i => i.id === moved.agendaImpegnoId);
+    assert.equal((await crewWeek('D0001')).length, 0);
+    assert.equal((await crewWeek('D0002')).length, 1);
+    assert.equal((await moveTo('commerciale', 999999)).status, 400);
+    assert.equal((await crewWeek('D0002')).length, 1);
+    assert.equal((await moveTo('commerciale', piero.id)).status, 200);
+    assert.equal((await crewWeek('D0002')).length, 0);
+    assert.deepEqual(await salesItems(piero), [salesQuote.id]);
+    await salesApi('commerciali-agenda/' + piero.id + '/link', 'POST');
+    assert.equal((await salesWeek(piero)).status, 404);
+    assert.equal((await salesApi(salesPath, 'DELETE')).status, 204);
+    const delayed = await creaRichiestaMarketing('2026-10-08T11:00', 'Appuntamento da assegnare');
+    const acceptedLater = await postMarketing(delayed, 'accetta', { tipoCommerciale: 'caposquadra', commercialeId: 'D0001', inAgenda: false });
+    assert.equal(acceptedLater.status, 200);
+    assert.equal((await acceptedLater.json()).agendaImpegnoId, null);
+    const afterAlert = await postMarketing(delayed, 'assegna', { tipoCommerciale: 'caposquadra', commercialeId: 'D0002' });
+    assert.ok((await afterAlert.json()).agendaImpegnoId);
+    assert.equal((await postMarketing(delayed, 'assegna', { tipoCommerciale: 'commerciale', commercialeId: ada.id })).status, 200);
+    assert.deepEqual(await salesItems(ada), [delayed]);
+    assert.equal((await salesApi('appuntamenti-preventivi/' + delayed, 'DELETE')).status, 204);
     const agendaCompleta = (await runFunction('recuperaDatiAgenda', 'all', '2026-10-05')).data;
     assert.equal(agendaCompleta.length, 2);
     assert.deepEqual(agendaCompleta.map(item => item.idDipendente).sort(), ['D0001', 'D0002']);

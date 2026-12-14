@@ -62,11 +62,14 @@ const ContabilitaElaborati = lazy(() => import('./pages/Contabilita/ContabilitaE
 const IncassiInsoluti = lazy(() => import('./pages/Contabilita/IncassiInsoluti'));
 const ReportContabilita = lazy(() => import('./pages/Contabilita/ReportContabilita'));
 
+const AgendaCommercialePubblica = lazy(() => import('./pages/Commerciale/AgendaAppuntamenti'));
+
 function App() {
   return (
     <Suspense fallback={<div className="min-h-screen bg-slate-900 text-slate-200 flex items-center justify-center">Caricamento...</div>}>
     <Routes>
       <Route path="/" element={<LoginPage />} />
+      <Route path="/agenda/commerciale/:token" element={<AgendaCommercialePubblica />} />
       <Route path="/agenda/:token" element={<AgendaCaposquadraPubblica />} />
       <Route path="/inserisci-appuntamento/:token" element={<InserisciAppuntamentoPubblico />} />
       <Route path="/contabilita" element={

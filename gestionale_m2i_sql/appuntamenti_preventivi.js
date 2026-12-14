@@ -1,3 +1,4 @@
+const commerciali = require('./controllers/agendeCommerciali');
 const { knex } = require('./db');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -99,6 +100,7 @@ async function ensureTable() {
       await knex.schema.alterTable('appuntamenti_preventivi', table => table.string('data_ora_originale', 16));
     }
   }
+  await commerciali.ensure(knex);
   await knex('appuntamenti_preventivi').where('stato', 'Annullato').whereNot('tag_commerciale', 'KO').update({ tag_commerciale: 'KO' });
   await knex('appuntamenti_preventivi').whereNull('data_ora_originale').update({ data_ora_originale: knex.ref('data_ora') });
   if (!await knex.schema.hasTable('appuntamenti_note')) {
@@ -212,19 +214,25 @@ function validate(body) {
   return { data_ora: dataOra, nominativo, referente, telefono, email, incaricato, operatore, attivita, luogo, note, stato, esito: stato === 'Esitato' ? esito : '', senza_orario: Boolean(body.senzaOrario), ...(stato === 'Annullato' ? { tag_commerciale: 'KO' } : {}) };
 }
 
-async function list() {
+async function list(week) {
   const midnight = todayInRome() + 'T00:00';
   const rows = await knex('appuntamenti_preventivi as ap')
     .leftJoin('agenda_caposquadra as ag', 'ap.agenda_impegno_id', 'ag.id')
     .leftJoin('dipendenti as d', 'ag.dipendente_id', 'd.id')
-    .select('ap.id', 'ap.data_ora as dataOra', 'ap.data_ora_originale as dataOraOriginale', 'ap.nominativo', 'ap.referente', 'ap.telefono', 'ap.email', 'ap.incaricato', 'ap.operatore', 'ap.commerciale_dipendente_id as commercialeDipendenteId', 'ap.attivita', 'ap.luogo', 'ap.note', 'ap.stato', 'ap.tag_commerciale as tagCommerciale', 'ap.esito', 'ap.scheda_pdf as schedaPdf', 'ap.origine_pubblica as marketing', 'ap.numero_appuntamento as numeroAppuntamento', 'ap.appuntamento_precedente_id as appuntamentoPrecedenteId', 'ap.agenda_impegno_id as agendaImpegnoId', 'ap.senza_orario as senzaOrario', 'ag.dipendente_id as idCaposquadra', 'd.cognome as cognomeCaposquadra', 'd.nome as nomeCaposquadra')
+    .modify(query => {
+      if (!week) return;
+      const end = new Date(week + 'T12:00:00Z');
+      end.setUTCDate(end.getUTCDate() + 7);
+      query.where('ap.data_ora', '>=', week).where('ap.data_ora', '<', end.toISOString().slice(0, 10)).whereNot('ap.stato', 'Annullato');
+    })
+    .select('ap.id', 'ap.data_ora as dataOra', 'ap.data_ora_originale as dataOraOriginale', 'ap.nominativo', 'ap.referente', 'ap.telefono', 'ap.email', 'ap.incaricato', 'ap.operatore', 'ap.commerciale_id as commercialeAgendaId', 'ap.commerciale_dipendente_id as commercialeDipendenteId', 'ap.attivita', 'ap.luogo', 'ap.note', 'ap.stato', 'ap.tag_commerciale as tagCommerciale', 'ap.esito', 'ap.scheda_pdf as schedaPdf', 'ap.origine_pubblica as marketing', 'ap.numero_appuntamento as numeroAppuntamento', 'ap.appuntamento_precedente_id as appuntamentoPrecedenteId', 'ap.agenda_impegno_id as agendaImpegnoId', 'ap.senza_orario as senzaOrario', 'ag.dipendente_id as idCaposquadra', 'd.cognome as cognomeCaposquadra', 'd.nome as nomeCaposquadra')
     .orderBy('ap.data_ora', 'asc').orderBy('ap.id', 'asc')
     .then(rows => rows.map(({ cognomeCaposquadra, nomeCaposquadra, ...row }) => ({
       ...row,
       stato: row.stato === 'Da svolgere' && row.dataOra < midnight ? 'Passato' : row.stato,
       incaricato: row.incaricato || (row.agendaImpegnoId ? `${cognomeCaposquadra || ''} ${nomeCaposquadra || ''}`.trim() : '')
     })));
-  return attachNotes(rows);
+  return week ? rows : attachNotes(rows);
 }
 
 // Anche le modifiche provenienti dall’agenda o dalle note invalidano la pagina pubblica.
@@ -302,42 +310,69 @@ async function acceptMarketing(db, id, body) {
       throw new Error('Solo un appuntamento richiesto da Marketing può essere accettato.');
     }
     if (appointment.agenda_impegno_id) throw new Error('L’appuntamento è già presente in agenda.');
-    const tipo = body?.tipoCommerciale;
-    let commercialeId = null;
-    let nomeCommerciale;
-    if (tipo === 'caposquadra') {
-      commercialeId = typeof body.commercialeId === 'string' ? body.commercialeId.trim() : '';
-      const dipendente = await trx('dipendenti').where({ id: commercialeId, is_caposquadra: 1 })
-        .whereRaw("COALESCE(stato, '') <> 'Cessato' AND COALESCE(cestinato, 0) = 0").first('nome', 'cognome');
-      if (!dipendente) throw new Error('Seleziona un caposquadra attivo.');
-      nomeCommerciale = `${dipendente.cognome} ${dipendente.nome}`.trim();
-      if (typeof body.inAgenda !== 'boolean') throw new Error('Scegli se inserire l’appuntamento nell’Agenda Caposquadra.');
-    } else if (tipo === 'manuale') {
-      nomeCommerciale = typeof body.commercialeNome === 'string' ? body.commercialeNome.trim() : '';
-      if (!nomeCommerciale || nomeCommerciale.length > 200) throw new Error('Inserisci il nome del commerciale.');
-      if (body.inAgenda) throw new Error('L’Agenda Caposquadra è disponibile solo per un caposquadra.');
-    } else throw new Error('Seleziona un commerciale.');
-
-    let agendaId = null;
-    if (tipo === 'caposquadra' && body.inAgenda) {
-      [agendaId] = await trx('agenda_caposquadra').insert(agendaFields(appointment, commercialeId, appointment.data_ora));
-    }
+    if (!['caposquadra', 'commerciale', 'manuale'].includes(body?.tipoCommerciale)) throw new Error('Seleziona un assegnatario.');
+    const fields = await assignment(trx, appointment, body);
     const stato = appointment.data_ora.slice(0, 10) < todayInRome() ? 'Passato' : 'Da svolgere';
-    await trx('appuntamenti_preventivi').where('id', id).update({
-      stato,
-      incaricato: nomeCommerciale,
-      commerciale_dipendente_id: commercialeId,
-      agenda_impegno_id: agendaId
-    });
-    return { id: Number(id), stato, incaricato: nomeCommerciale, agendaImpegnoId: agendaId };
+    await trx('appuntamenti_preventivi').where({ id }).update({ stato, ...fields });
+    return { id: Number(id), stato, incaricato: fields.incaricato, agendaImpegnoId: fields.agenda_impegno_id };
   });
+}
+
+async function assignment(trx, item, body) {
+  const fields = { commerciale_id: null, commerciale_dipendente_id: null, agenda_impegno_id: null, incaricato: '' };
+  const id = body.commercialeId;
+  if (body.tipoCommerciale === 'caposquadra') {
+    if (typeof body.inAgenda !== 'boolean') throw new Error('Scegli se inserire l’appuntamento nell’Agenda Caposquadra.');
+    const person = await trx('dipendenti').where({ id: String(id || ''), is_caposquadra: 1 })
+      .whereRaw("COALESCE(stato, '') <> 'Cessato' AND COALESCE(cestinato, 0) = 0").first();
+    if (!person) throw new Error('Seleziona un caposquadra attivo.');
+    fields.commerciale_dipendente_id = person.id;
+    fields.incaricato = commerciali.fullName(person);
+    if (body.inAgenda) {
+      const values = agendaFields(item, person.id, item.data_ora);
+      if (item.agenda_impegno_id) {
+        const old = await trx('agenda_caposquadra').where('id', item.agenda_impegno_id).first();
+        if (!old) throw new Error('Impegno non disponibile. Ricarica la pagina.');
+        if (old.dipendente_id !== person.id || old.data !== values.data || old.ora_inizio !== values.ora_inizio) values.posizione_giorno = null;
+        delete values.colore;
+        if (old.ora_inizio === values.ora_inizio) delete values.ora_fine;
+        await trx('agenda_caposquadra').where('id', old.id).update(values);
+        fields.agenda_impegno_id = old.id;
+      } else {
+        [fields.agenda_impegno_id] = await trx('agenda_caposquadra').insert(values);
+      }
+    }
+  } else if (body.tipoCommerciale === 'commerciale') {
+    const person = await trx('commerciali_agenda').where({ id: Number(id) }).first();
+    if (!person) throw new Error('Seleziona un commerciale registrato.');
+    fields.commerciale_id = person.id;
+    fields.incaricato = commerciali.fullName(person);
+  } else if (body.tipoCommerciale === 'manuale') {
+    fields.incaricato = String(body.commercialeNome || '').trim();
+    if (!fields.incaricato || fields.incaricato.length > 200 || body.inAgenda) throw new Error('Commerciale non valido.');
+  } else if (body.tipoCommerciale !== 'nessuno') throw new Error('Seleziona un assegnatario.');
+  if (item.agenda_impegno_id && !fields.agenda_impegno_id) {
+    await trx('appuntamenti_preventivi').where('id', item.id).update({ agenda_impegno_id: null });
+    await trx('agenda_caposquadra').where('id', item.agenda_impegno_id).del();
+  }
+  return fields;
+}
+
+async function assign(db, id, body) {
+  const item = await db('appuntamenti_preventivi').where({ id }).first();
+  if (!item) return null;
+  if (['Annullato', STATO_RICHIESTO_MARKETING].includes(item.stato)) throw new Error('Accetta o rifissa l’appuntamento prima di assegnarlo.');
+  if (!['caposquadra', 'commerciale'].includes(body.tipoCommerciale)) throw new Error('Scegli un assegnatario.');
+  const fields = await assignment(db, item, { ...body, inAgenda: true });
+  await db('appuntamenti_preventivi').where({ id }).update(fields);
+  return { id, incaricato: fields.incaricato, agendaImpegnoId: fields.agenda_impegno_id };
 }
 
 function agendaFields(appointment, commercialeId, dataOra) {
   return {
     dipendente_id: commercialeId,
     data: dataOra.slice(0, 10),
-    ora_inizio: dataOra.slice(11, 16),
+    ora_inizio: appointment.senza_orario ? '' : dataOra.slice(11, 16),
     ora_fine: '',
     colore: '#4f46e5',
     tipo_impegno: 'Sopralluogo',
@@ -416,7 +451,12 @@ async function conclude(db, id, action, body) {
 
 async function create(body) {
   const data = validate(body);
-  const [id] = await knex('appuntamenti_preventivi').insert({ ...data, data_ora_originale: data.data_ora });
+  const [id] = await knex.transaction(async trx => {
+    if (body.tipoCommerciale && !['Annullato', STATO_RICHIESTO_MARKETING].includes(data.stato)) {
+      Object.assign(data, await assignment(trx, data, body));
+    }
+    return trx('appuntamenti_preventivi').insert({ ...data, data_ora_originale: data.data_ora });
+  });
   return knex('appuntamenti_preventivi').where('id', id).first('id', 'data_ora as dataOra', 'nominativo', 'referente', 'telefono', 'email', 'incaricato', 'operatore', 'luogo', 'note', 'stato', 'esito');
 }
 
@@ -533,7 +573,7 @@ async function rebookPublic(id, body) {
     if (previous.agenda_impegno_id) await trx('agenda_caposquadra').where('id', previous.agenda_impegno_id).del();
     await trx('appuntamenti_preventivi').where('id', id).update({
       data_ora: dataOra, data_ora_originale: previous.data_ora_originale || previous.data_ora,
-      stato: STATO_RICHIESTO_MARKETING, esito: '', incaricato: '', commerciale_dipendente_id: null,
+      stato: STATO_RICHIESTO_MARKETING, esito: '', incaricato: '', commerciale_id: null, commerciale_dipendente_id: null,
       agenda_impegno_id: null, numero_appuntamento: nextNumber
     });
     await addRescheduleNote(trx, previous, dataOra);
@@ -549,7 +589,10 @@ async function update(db, id, body) {
     const existing = await trx('appuntamenti_preventivi').where('id', id).first();
     if (!existing) return 0;
     data.origine_pubblica = typeof body.marketing === 'boolean' ? body.marketing : Boolean(existing.origine_pubblica);
-    if (existing.agenda_impegno_id) {
+    if (body.tipoCommerciale) {
+      const choice = ['Annullato', STATO_RICHIESTO_MARKETING].includes(data.stato) ? { tipoCommerciale: 'nessuno' } : body;
+      Object.assign(data, await assignment(trx, { ...existing, ...data }, choice));
+    } else if (existing.agenda_impegno_id) {
       const agenda = await trx('agenda_caposquadra as a').leftJoin('dipendenti as d', 'a.dipendente_id', 'd.id')
         .where('a.id', existing.agenda_impegno_id).first('a.id', 'd.nome', 'd.cognome');
       if (!agenda) throw new Error('L’impegno in agenda non è più disponibile.');
@@ -669,11 +712,12 @@ async function syncFromAgenda(trx, agendaId, imp) {
     senza_orario: Boolean(imp.senzaOrario)
   };
   const existing = await trx('appuntamenti_preventivi').where('agenda_impegno_id', agendaId).first();
-  if (existing?.origine_pubblica && imp.idDipendente) {
+  if (existing && imp.idDipendente) {
     const dipendente = await trx('dipendenti').where('id', imp.idDipendente).first('nome', 'cognome');
     if (dipendente) {
       data.incaricato = `${dipendente.cognome} ${dipendente.nome}`.trim();
-      data.commerciale_dipendente_id = imp.idDipendente;
+      if (existing.commerciale_dipendente_id || existing.origine_pubblica) data.commerciale_dipendente_id = imp.idDipendente;
+      if (existing.commerciale_dipendente_id) data.nominativo = existing.nominativo;
     }
   }
   if (existing) {
@@ -687,9 +731,9 @@ async function syncFromAgenda(trx, agendaId, imp) {
 
 async function removeForAgenda(trx, agendaIds) {
   if (!agendaIds.length) return;
-  const records = await trx('appuntamenti_preventivi').whereIn('agenda_impegno_id', agendaIds).select('id', 'origine_pubblica', 'nominativo');
-  const cancellati = records.filter(row => !row.origine_pubblica).map(row => row.id);
-  const scollegati = records.filter(row => row.origine_pubblica).map(row => row.id);
+  const records = await trx('appuntamenti_preventivi').whereIn('agenda_impegno_id', agendaIds).select('id', 'origine_pubblica', 'nominativo', 'commerciale_dipendente_id');
+  const cancellati = records.filter(row => !row.origine_pubblica && !row.commerciale_dipendente_id).map(row => row.id);
+  const scollegati = records.filter(row => row.origine_pubblica || row.commerciale_dipendente_id).map(row => row.id);
   if (cancellati.length) {
     await trx('preventivi').whereIn('appuntamento_id', cancellati).update({ appuntamento_id: null });
     await trx('appuntamenti_preventivi').whereIn('id', cancellati).del();
@@ -717,6 +761,7 @@ module.exports = {
   updateCommercialTag: withAlert(updateCommercialTag, (before, after) =>
     before.tag_commerciale !== after.tag_commerciale ? `Tag commerciale aggiornato: ${after.tag_commerciale}.` : ''),
   promoteToMarketing: withAlert(promoteToMarketing, before => !before.origine_pubblica && 'Appuntamento condiviso con il link.'),
+  assign: withAlert(assign, (_, after, result) => 'Appuntamento assegnato a ' + result.incaricato + '.'),
   acceptMarketing: withAlert(acceptMarketing, (_, after, result) => `Appuntamento accettato. Lo svolge: ${result.incaricato}.`),
   reschedule: withAlert(reschedule, (_, after, result) => `Appuntamento rifissato al ${result.dataOra.replace('T', ' alle ')}.`),
   conclude: withAlert(conclude, (_, after, result, action) => action === 'esita'

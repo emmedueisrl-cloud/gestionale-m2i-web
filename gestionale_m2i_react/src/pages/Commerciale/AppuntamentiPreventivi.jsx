@@ -1,3 +1,5 @@
+import { assegnazione } from '../../utils/assegnazioneAppuntamento';
+import { Assegnatario, GestisciCommerciali, AgendaAppuntamenti } from './AgendaAppuntamenti';
 import { AzioniInvio } from './InvioPreventivo';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -10,7 +12,7 @@ import { sortRows } from '../../utils/sortRows';
 import { TAG_COMMERCIALI, tagCommerciale, stileTagCommerciale } from '../../utils/tagCommercialeAppuntamento';
 
 const API = `${import.meta.env.VITE_API_URL || ''}/api/appuntamenti-preventivi`;
-const emptyForm = { dataOra: '', nominativo: '', referente: '', telefono: '', email: '', incaricato: '', operatore: '', attivita: '', luogo: '', note: '', stato: 'Programmato', esito: '', senzaOrario: false, marketing: false };
+const emptyForm = { tipoCommerciale: '', commercialeId: '', inAgenda: true, dataOra: '', nominativo: '', referente: '', telefono: '', email: '', incaricato: '', operatore: '', attivita: '', luogo: '', note: '', stato: 'Programmato', esito: '', senzaOrario: false, marketing: false };
 const STATO_RICHIESTO_MARKETING = 'Richiesto da Marketing';
 const STATI = [STATO_RICHIESTO_MARKETING, 'Da svolgere', 'Passato', 'Programmato', 'Svolto', 'Annullato', 'Esitato'];
 const COLONNE_APPUNTAMENTI = [
@@ -18,7 +20,7 @@ const COLONNE_APPUNTAMENTI = [
   { key: 'nominativo', label: 'Azienda', value: item => item.nominativo },
   { key: 'origine', label: 'Origine', value: item => item.marketing ? 'Marketing' : 'Interno' },
   { key: 'luogo', label: 'Via', value: item => item.luogo },
-  { key: 'incaricato', label: 'Commerciale', value: item => item.incaricato },
+  { key: 'incaricato', label: 'Assegnatario', value: item => item.incaricato },
   { key: 'stato', label: 'Stato', value: item => item.stato }
 ];
 
@@ -58,6 +60,9 @@ export default function AppuntamentiPreventivi() {
   const [esitoForm, setEsitoForm] = useState(null);
   const [rifissaForm, setRifissaForm] = useState(null);
   const [actionError, setActionError] = useState('');
+  const [commerciali, setCommerciali] = useState([]);
+  const [gestione, setGestione] = useState(false);
+  const [agenda, setAgenda] = useState(null);
   const [capisquadra, setCapisquadra] = useState([]);
   const [uploadForm, setUploadForm] = useState(null);
   const [linkForm, setLinkForm] = useState(null);
@@ -75,6 +80,15 @@ export default function AppuntamentiPreventivi() {
   const [riferimenti, setRiferimenti] = useState(null);
   const [riferimentiError, setRiferimentiError] = useState('');
 
+  const caricaPersone = async () => {
+    const [persons, dips] = await Promise.all([
+      request((import.meta.env.VITE_API_URL || '') + '/api/commerciali-agenda'),
+      recuperaElencoDipendenti()
+    ]);
+    setCommerciali(persons);
+    setCapisquadra(dips.filter(d => d.is_caposquadra === 1));
+  };
+
   const load = async () => {
     setLoading(true);
     setError('');
@@ -89,6 +103,7 @@ export default function AppuntamentiPreventivi() {
 
   useEffect(() => {
     load();
+    caricaPersone().catch(() => setError('Impossibile caricare gli assegnatari.'));
     fetch(`${import.meta.env.VITE_API_URL || ''}/api/appuntamenti-public-link`, { credentials: 'same-origin' })
       .then(response => response.ok ? response.json() : Promise.reject(new Error('Link non disponibile')))
       .then(result => setPublicToken(result.token))
@@ -101,10 +116,11 @@ export default function AppuntamentiPreventivi() {
 
   useEffect(() => {
     if (!targetAppointmentId || !appuntamenti.some(item => item.id === targetAppointmentId)) return;
+    setRicercaAppuntamenti('');
     setDettagliAperti(targetAppointmentId);
     const timer = window.setTimeout(() => document.getElementById(`appuntamento-${targetAppointmentId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
     return () => window.clearTimeout(timer);
-  }, [targetAppointmentId, appuntamenti]);
+  }, [targetAppointmentId, appuntamenti, searchParams]);
 
   const apriRiferimenti = async () => {
     setRiferimentiError('');
@@ -171,14 +187,11 @@ export default function AppuntamentiPreventivi() {
     finally { setSaving(false); }
   };
 
-  const apriAccettazione = async appointment => {
+  const apriAccettazione = appointment => {
     setAcceptError('');
-    setCapisquadra([]);
-    setAcceptForm({ id: appointment.id, tipoCommerciale: '', commercialeId: '', commercialeNome: '', inAgenda: null });
-    try {
-      const dipendenti = await recuperaElencoDipendenti();
-      setCapisquadra(dipendenti.filter(d => d.is_caposquadra === 1));
-    } catch { setAcceptError('Impossibile caricare i caposquadra. Puoi inserire un commerciale manualmente.'); }
+    const pending = appointment.stato === STATO_RICHIESTO_MARKETING;
+    setAcceptForm({ ...assegnazione(appointment), id: appointment.id, pending, inAgenda: true, nominativo: appointment.nominativo });
+    caricaPersone().catch(() => setAcceptError('Impossibile caricare gli assegnatari.'));
   };
 
   const accetta = async event => {
@@ -190,7 +203,7 @@ export default function AppuntamentiPreventivi() {
     setSaving(true);
     setAcceptError('');
     try {
-      await request(`${API}/${acceptForm.id}/accetta`, { method: 'POST', body: JSON.stringify(acceptForm) });
+      await request(`${API}/${acceptForm.id}/${acceptForm.pending ? 'accetta' : 'assegna'}`, { method: 'POST', body: JSON.stringify(acceptForm) });
       setAcceptForm(null);
       await load();
     } catch (err) { setAcceptError(err.message); }
@@ -334,23 +347,27 @@ export default function AppuntamentiPreventivi() {
           <div className="col-span-2 min-w-0 lg:col-span-1"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Azienda</span><strong className="block break-words text-base leading-snug text-white" title={a.nominativo}>{a.nominativo}</strong></div>
           <div className="min-w-0"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Origine</span><span className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${a.marketing ? 'bg-fuchsia-500/15 text-fuchsia-200' : 'bg-slate-600/60 text-slate-200'}`}>{a.marketing ? 'Marketing' : 'Interno'}</span>{a.numeroAppuntamento > 1 && <span className="mt-1 block text-xs font-semibold text-indigo-200">{a.numeroAppuntamento}° app</span>}</div>
           <div className="min-w-0"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Indirizzo</span><span className="flex items-start gap-1.5 break-words leading-snug text-slate-200" title={a.luogo || ''}><MapPin size={15} className="mt-0.5 shrink-0 text-slate-400" />{a.luogo || '—'}</span></div>
-          <div className="min-w-0"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Commerciale</span><span className="block break-words font-medium leading-snug text-slate-200" title={a.incaricato || ''}>{a.incaricato || '—'}</span></div>
+          <div className="min-w-0"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Assegnatario</span><span className="block break-words font-medium leading-snug text-slate-200" title={a.incaricato || ''}>{a.incaricato || '—'}</span></div>
           <div className="min-w-0"><span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400 lg:hidden">Stato</span><div className="flex flex-wrap gap-1.5"><span className={`inline-flex max-w-full rounded-full px-3 py-1.5 text-xs font-bold leading-tight ${a.stato === 'Svolto' ? 'bg-emerald-500/20 text-emerald-300' : a.stato === 'Annullato' ? 'bg-red-500/20 text-red-300' : a.stato === 'Esitato' ? 'bg-sky-500/20 text-sky-300' : a.stato === STATO_RICHIESTO_MARKETING ? 'bg-fuchsia-500/20 text-fuchsia-200' : a.stato === 'Passato' ? 'bg-slate-600/50 text-slate-200' : 'bg-amber-500/20 text-amber-300'}`}>{a.stato}</span><span className={`inline-flex max-w-full rounded-full border px-2.5 py-1 text-xs font-bold leading-tight ${stileTagCommerciale(tagCommerciale(a))}`}>{tagCommerciale(a)}</span></div></div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-[#52637e] bg-[#17243a] px-5 py-3.5">
           <button type="button" onClick={() => { setDettagliAperti(aperto ? null : a.id); setNotaTesto(''); setNotaError(''); }} aria-expanded={aperto} aria-label={`${aperto ? 'Chiudi' : 'Apri'} dettagli di ${a.nominativo}`} className="flex items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-sm font-semibold text-indigo-100 hover:bg-indigo-500/20"><ChevronDown size={16} className={`transition-transform ${aperto ? 'rotate-180' : ''}`} /> {aperto ? 'Chiudi dettagli' : 'Dettagli e note'}</button>
           <a href={`${API}/${a.id}/stampa`} target="_blank" rel="noreferrer" title="Apri scheda appuntamento e presentazione aziendale in PDF" className="flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-700/70 px-3 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-600"><Printer size={16} /> Stampa</a>
-          {a.stato === STATO_RICHIESTO_MARKETING ? <button type="button" onClick={() => apriAccettazione(a)} className="flex items-center gap-2 rounded-lg bg-emerald-500/20 px-3 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30"><Check size={16} /> Accetta</button> : inLavorazione && <>
+          {a.stato === STATO_RICHIESTO_MARKETING ? <button type="button" onClick={() => apriAccettazione(a)} className="flex items-center gap-2 rounded-lg bg-emerald-500/20 px-3 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30"><Check size={16} /> Accetta e assegna</button> : inLavorazione && <>
             <button type="button" onClick={() => { setActionError(''); setEsitoForm({ id: a.id, esito: '' }); }} className="rounded-lg bg-emerald-500/20 px-3 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30">Esita</button>
             <button type="button" onClick={() => annullaAppuntamento(a)} disabled={saving} className="rounded-lg bg-red-500/15 px-3 py-2 text-sm font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-50">Annulla app</button>
           </>}
           {a.stato !== 'Esitato' && !a.esito && <button type="button" onClick={() => eliminaAppuntamento(a)} disabled={saving} className="rounded-lg border border-red-400/40 px-3 py-2 text-sm font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"><Trash2 size={15} className="inline" /> Elimina definitivamente</button>}
           <button type="button" onClick={() => { setActionError(''); setRifissaForm({ id: a.id, dataOra: a.dataOra, commercialeDipendenteId: a.commercialeDipendenteId || a.idCaposquadra, inAgenda: Boolean(a.agendaImpegnoId) }); }} className="rounded-lg bg-indigo-500/15 px-3 py-2 text-sm font-semibold text-indigo-200 hover:bg-indigo-500/25">Rifissa</button>
+          {!['Annullato', STATO_RICHIESTO_MARKETING].includes(a.stato) && <button type="button" disabled={saving} onClick={() => apriAccettazione(a)} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500">
+            <CalendarDays size={16} /> {a.agendaImpegnoId || a.commercialeAgendaId ? 'Cambia assegnatario' : 'Assegna e aggiungi in agenda'}
+          </button>}
+          {a.commercialeAgendaId && a.stato !== 'Annullato' && <button type="button" onClick={() => setAgenda(a)} className="rounded-lg bg-slate-700 px-3 py-2 text-sm font-semibold text-slate-100">Agenda commerciale</button>}
           {a.agendaImpegnoId && <Link to={`/admin/ore/agenda?dipendente=${encodeURIComponent(a.idCaposquadra || '')}&data=${a.dataOra.slice(0, 10)}`} className="flex items-center gap-2 rounded-lg bg-slate-700/70 px-3 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-600"><CalendarDays size={16} /> Agenda</Link>}
-          <button type="button" onClick={() => { setError(''); setForm({ ...a, marketing: Boolean(a.marketing), senzaOrario: Boolean(a.senzaOrario) }); }} aria-label={`Modifica ${a.nominativo}`} className="ml-auto flex items-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"><Pencil size={16} /> Modifica</button>
+          <button type="button" onClick={() => { setError(''); setForm({ ...a, ...assegnazione(a), marketing: Boolean(a.marketing), senzaOrario: Boolean(a.senzaOrario) }); }} aria-label={`Modifica ${a.nominativo}`} className="ml-auto flex items-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"><Pencil size={16} /> Modifica</button>
         </div>
         {aperto && <div className="border-t border-[#52637e] bg-[#1c2a40] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold text-indigo-300">{a.marketing ? 'Visibile nel link esterno' : a.agendaImpegnoId ? 'Creato dall’Agenda Caposquadra' : 'Creato in Appuntamenti'}</p>{!a.marketing && <button type="button" onClick={() => passaAMarketing(a)} disabled={saving} className="rounded-lg bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-100 hover:bg-fuchsia-500/30 disabled:opacity-50">Passa a Marketing</button>}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold text-indigo-300">{a.marketing ? 'Visibile nel link esterno' : a.agendaImpegnoId ? 'In Agenda Caposquadra' : 'Creato in Appuntamenti'}</p>{!a.marketing && <button type="button" onClick={() => passaAMarketing(a)} disabled={saving} className="rounded-lg bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-100 hover:bg-fuchsia-500/30 disabled:opacity-50">Passa a Marketing</button>}</div>
         <label className="mt-4 block max-w-xs text-sm font-semibold text-slate-200">Tag commerciale<select value={tagCommerciale(a)} onChange={event => cambiaTagCommerciale(a, event.target.value)} disabled={saving || a.stato === 'Annullato'} className="mt-2 w-full rounded-lg border border-slate-600 bg-slate-900 p-2.5 text-slate-100 disabled:opacity-60">{TAG_COMMERCIALI.map(tag => <option key={tag} value={tag}>{tag}</option>)}</select></label>
         {a.stato === 'Annullato' && <p className="mt-1 text-xs text-rose-200">Gli appuntamenti annullati hanno il tag KO.</p>}
         {a.schedaPdf && <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-3 text-sm text-indigo-100"><FileText size={18} /><strong>Scheda appuntamento PDF</strong><a href={`${import.meta.env.VITE_API_URL || ''}${a.schedaPdf}`} target="_blank" rel="noreferrer" className="underline hover:text-white">Apri</a><a href={`${import.meta.env.VITE_API_URL || ''}${a.schedaPdf}`} download className="flex items-center gap-1 underline hover:text-white"><Download size={15} /> Scarica</a></div>}
@@ -361,7 +378,7 @@ export default function AppuntamentiPreventivi() {
         {a.attivita && <p className="mt-3 break-words text-sm text-slate-300"><strong>Attività:</strong> {a.attivita}</p>}
         <div className="mt-4 border-t border-slate-700 pt-3">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-400">Note appuntamento</h4>
-          {a.note ? <div className="mt-2 flex items-start justify-between gap-3 rounded-lg bg-slate-900/60 px-3 py-2 text-sm"><p className="whitespace-pre-wrap break-words text-slate-200">{a.note}</p><div className="flex shrink-0 gap-1"><button type="button" onClick={() => { setError(''); setForm({ ...a, marketing: Boolean(a.marketing), senzaOrario: Boolean(a.senzaOrario) }); }} disabled={saving} className="rounded p-1 text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50" title="Modifica nota appuntamento" aria-label="Modifica nota appuntamento"><Pencil size={16} /></button><button type="button" onClick={() => eliminaNota(a.id)} disabled={saving} className="rounded p-1 text-red-300 hover:bg-red-500/20 disabled:opacity-50" title="Elimina nota appuntamento" aria-label="Elimina nota appuntamento"><Trash2 size={16} /></button></div></div> : <p className="mt-2 text-sm text-slate-500">Nessuna nota nella scheda appuntamento.</p>}
+          {a.note ? <div className="mt-2 flex items-start justify-between gap-3 rounded-lg bg-slate-900/60 px-3 py-2 text-sm"><p className="whitespace-pre-wrap break-words text-slate-200">{a.note}</p><div className="flex shrink-0 gap-1"><button type="button" onClick={() => { setError(''); setForm({ ...a, ...assegnazione(a), marketing: Boolean(a.marketing), senzaOrario: Boolean(a.senzaOrario) }); }} disabled={saving} className="rounded p-1 text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50" title="Modifica nota appuntamento" aria-label="Modifica nota appuntamento"><Pencil size={16} /></button><button type="button" onClick={() => eliminaNota(a.id)} disabled={saving} className="rounded p-1 text-red-300 hover:bg-red-500/20 disabled:opacity-50" title="Elimina nota appuntamento" aria-label="Elimina nota appuntamento"><Trash2 size={16} /></button></div></div> : <p className="mt-2 text-sm text-slate-500">Nessuna nota nella scheda appuntamento.</p>}
           <div className="mt-5 space-y-2 border-t border-slate-700 pt-4">
             <h4 className="text-xs font-bold uppercase tracking-wide text-slate-400">Note post appuntamento</h4>
             {notePost.map(note => <div key={note.id} className="flex items-start justify-between gap-3 rounded-lg bg-slate-900/60 px-3 py-2 text-sm">
@@ -402,6 +419,7 @@ export default function AppuntamentiPreventivi() {
         <div><p className="text-[11px] font-bold uppercase tracking-[0.18em] text-indigo-300">Gestione commerciale</p><h2 className="text-xl font-extrabold tracking-tight text-white">Appuntamenti</h2></div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={copiaLink} disabled={!publicUrl} className="flex items-center gap-2 rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-sm font-semibold text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-50"><Copy size={15} /> Copia link inserimento</button>
+          <button type="button" className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-sm font-semibold text-indigo-100" onClick={() => setGestione(true)}>Gestisci commerciali</button>
           <button type="button" onClick={apriRiferimenti} className="rounded-lg border border-slate-600 bg-slate-700/50 px-3 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-700">Riferimenti aziendali</button>
           <button type="button" onClick={() => { setError(''); setForm({ ...emptyForm }); }} className="flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-400"><Plus size={17} /> Crea appuntamento</button>
         </div>
@@ -440,10 +458,16 @@ export default function AppuntamentiPreventivi() {
       </form>
     </div>}
 
+    {gestione && <GestisciCommerciali people={commerciali} close={() => setGestione(false)} refresh={async () => { await caricaPersone(); await load(); }} />}
+    {agenda && <AgendaAppuntamenti initialItem={agenda} close={() => setAgenda(null)} open={item => {
+      setAgenda(null);
+      setRicercaAppuntamenti('');
+      setDettagliAperti(item.id);
+      setTimeout(() => document.getElementById('appuntamento-' + item.id)?.scrollIntoView({ block: 'center' }), 100);
+    }} />}
     {form && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4" onMouseDown={() => { if (!saving) setForm(null); }}>
       <form onSubmit={save} role="dialog" aria-modal="true" aria-label={form.id ? 'Modifica appuntamento' : 'Nuovo appuntamento'} onMouseDown={event => event.stopPropagation()} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
         <div className="flex items-center justify-between"><h2 className="text-xl font-bold">{form.id ? 'Modifica appuntamento' : 'Nuovo appuntamento'}</h2><button type="button" onClick={() => setForm(null)} disabled={saving} aria-label="Chiudi" className="rounded p-1 hover:bg-slate-700"><X size={20} /></button></div>
-        {!form.id && <p className="text-sm text-slate-300">L’appuntamento sarà salvato solo in questa sezione, senza comparire nell’Agenda Caposquadra.</p>}
         {error && <p role="alert" className="rounded-lg bg-red-500/10 p-2 text-sm text-red-300">{error}</p>}
         <label className="block text-sm font-medium">Data e ora<input required type="datetime-local" value={form.dataOra} onChange={event => setForm({ ...form, dataOra: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(form.senzaOrario)} onChange={event => setForm({ ...form, senzaOrario: event.target.checked })} /> Senza orario preciso (in giornata)</label>
@@ -451,9 +475,9 @@ export default function AppuntamentiPreventivi() {
         <label className="block text-sm font-medium">Referente<input maxLength={255} value={form.referente || ''} onChange={event => setForm({ ...form, referente: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
         <label className="block text-sm font-medium">Telefono<input type="tel" autoComplete="tel" maxLength={50} value={form.telefono || ''} onChange={event => setForm({ ...form, telefono: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
         <label className="block text-sm font-medium">Email<input type="email" autoComplete="email" maxLength={254} value={form.email || ''} onChange={event => setForm({ ...form, email: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
-        <label className="block text-sm font-medium">Chi lo svolge<input maxLength={200} value={form.incaricato || ''} onChange={event => setForm({ ...form, incaricato: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
+        {form.stato === STATO_RICHIESTO_MARKETING ? <p className="text-sm text-indigo-200">Usa “Accetta e assegna” sulla scheda per confermare la richiesta Marketing.</p> :
+          form.stato !== 'Annullato' && <Assegnatario value={form} change={setForm} people={commerciali} teams={capisquadra} optional manage={() => setGestione(true)} />}
         <label className="block text-sm font-medium">Operatore (facoltativo)<input maxLength={200} value={form.operatore || ''} onChange={event => setForm({ ...form, operatore: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
-        {form.agendaImpegnoId && <p className="text-xs text-amber-200">Se cambi il commerciale con un nome diverso dal caposquadra assegnato, l’appuntamento verrà scollegato dall’Agenda Caposquadra.</p>}
         <label className="block text-sm font-medium">Attività<input maxLength={300} value={form.attivita || ''} onChange={event => setForm({ ...form, attivita: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
         <label className="block text-sm font-medium">Luogo<input maxLength={500} value={form.luogo} onChange={event => setForm({ ...form, luogo: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
         <label className="block text-sm font-medium">Note<textarea rows={3} maxLength={2000} value={form.note} onChange={event => setForm({ ...form, note: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
@@ -474,17 +498,12 @@ export default function AppuntamentiPreventivi() {
     </div>}
 
     {acceptForm && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4" onMouseDown={() => { if (!saving) setAcceptForm(null); }}>
-      <form onSubmit={accetta} role="dialog" aria-modal="true" aria-label="Accetta appuntamento da Marketing" onMouseDown={event => event.stopPropagation()} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
-        <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Accetta appuntamento</h2><button type="button" onClick={() => setAcceptForm(null)} disabled={saving} aria-label="Chiudi" className="rounded p-1 hover:bg-slate-700"><X size={20} /></button></div>
-        <p className="text-sm text-slate-300">Scegli il commerciale che svolgerà l’appuntamento.</p>
+      <form onSubmit={accetta} role="dialog" aria-modal="true" aria-label="Assegna appuntamento" onMouseDown={event => event.stopPropagation()} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
+        <div className="flex items-center justify-between"><h2 className="text-xl font-bold">{acceptForm.pending ? 'Accetta e assegna' : 'Assegna in agenda'}</h2><button type="button" onClick={() => setAcceptForm(null)} disabled={saving} aria-label="Chiudi" className="rounded p-1 hover:bg-slate-700"><X size={20} /></button></div>
+        <p className="font-semibold text-indigo-200">{acceptForm.nominativo}</p>
         {acceptError && <p role="alert" className="rounded-lg bg-red-500/10 p-2 text-sm text-red-300">{acceptError}</p>}
-        <label className="block text-sm font-medium">Tipo di commerciale<select required value={acceptForm.tipoCommerciale} onChange={event => setAcceptForm({ ...acceptForm, tipoCommerciale: event.target.value, commercialeId: '', commercialeNome: '', inAgenda: null })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2"><option value="">Seleziona</option><option value="caposquadra">Caposquadra</option><option value="manuale">Altro commerciale</option></select></label>
-        {acceptForm.tipoCommerciale === 'caposquadra' && <>
-          <label className="block text-sm font-medium">Caposquadra<select required value={acceptForm.commercialeId} onChange={event => setAcceptForm({ ...acceptForm, commercialeId: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2"><option value="">Seleziona caposquadra</option>{capisquadra.map(d => <option key={d.id} value={d.id}>{d.nomeCompleto}</option>)}</select></label>
-          <fieldset className="rounded-lg border border-slate-600 p-3"><legend className="px-1 text-sm font-medium">Inserire nell’Agenda Caposquadra?</legend><div className="mt-2 flex gap-6"><label className="flex items-center gap-2 text-sm"><input type="radio" name="inAgenda" checked={acceptForm.inAgenda === true} onChange={() => setAcceptForm({ ...acceptForm, inAgenda: true })} /> Sì</label><label className="flex items-center gap-2 text-sm"><input type="radio" name="inAgenda" checked={acceptForm.inAgenda === false} onChange={() => setAcceptForm({ ...acceptForm, inAgenda: false })} /> No</label></div></fieldset>
-        </>}
-        {acceptForm.tipoCommerciale === 'manuale' && <label className="block text-sm font-medium">Nome del commerciale<input required maxLength={200} value={acceptForm.commercialeNome} onChange={event => setAcceptForm({ ...acceptForm, commercialeNome: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>}
-        <div className="flex justify-end gap-2"><button type="button" onClick={() => setAcceptForm(null)} disabled={saving} className="rounded-lg border border-slate-600 px-4 py-2 hover:bg-slate-700">Annulla</button><button type="submit" disabled={saving} className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold hover:bg-emerald-500 disabled:opacity-50">{saving ? 'Salvataggio...' : 'Accetta appuntamento'}</button></div>
+        <Assegnatario value={acceptForm} change={setAcceptForm} people={commerciali} teams={capisquadra} manage={() => setGestione(true)} force={!acceptForm.pending} />
+        <div className="flex justify-end gap-2"><button type="button" onClick={() => setAcceptForm(null)} disabled={saving} className="rounded-lg border border-slate-600 px-4 py-2 hover:bg-slate-700">Annulla</button><button type="submit" disabled={saving} className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold hover:bg-emerald-500 disabled:opacity-50">{saving ? 'Salvataggio...' : acceptForm.pending ? 'Accetta appuntamento' : 'Assegna in agenda'}</button></div>
       </form>
     </div>}
 

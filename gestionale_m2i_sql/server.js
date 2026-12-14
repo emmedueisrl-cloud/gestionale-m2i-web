@@ -131,6 +131,16 @@ const publicAppuntamenti = createPublicAppuntamenti(knex);
 app.get('/livez', (req, res) => res.json({ status: 'ok' }));
 app.get('/healthz', readiness(knex));
 app.use('/api/auth', auth.router);
+const agendeCommerciali = require('./controllers/agendeCommerciali');
+app.get('/api/public/agenda-commerciale/:token', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  try {
+    const data = await agendeCommerciali.personalWeek(knex, req.params.token, req.query.week);
+    if (!data) return res.status(404).json({ error: 'Agenda non disponibile o link sostituito.' });
+    res.json(data);
+  } catch { res.status(500).json({ error: 'Errore nel caricamento dell’agenda.' }); }
+});
 app.get('/api/public/agenda/:token', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1567,6 +1577,38 @@ const uploadPreventivoPdf = multer({
 });
 app.post('/api/preventivi/upload', uploadPreventivoPdf.single('file'), (req, res, next) => Promise.resolve(preventiviCtrl.uploadPreventivoPronto(req, res)).catch(next));
 app.post('/api/appuntamenti-preventivi/:id/preventivi', uploadPreventivoPdf.single('file'), (req, res, next) => Promise.resolve(preventiviCtrl.uploadDaAppuntamento(req, res)).catch(next));
+const agendaAction = fn => async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await fn(req);
+    if (!result) return res.status(404).json({ error: 'Elemento non trovato.' });
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ error: error.code ? 'Impossibile aggiornare l’agenda.' : error.message });
+  }
+};
+app.get('/api/agenda-appuntamenti', agendaAction(async req => {
+  if (!validMonday(req.query.week)) throw new Error('Settimana non valida.');
+  const [items, teams, people] = await Promise.all([
+    appuntamentiPreventivi.list(req.query.week),
+    knex('dipendenti').where({ is_caposquadra: 1, cestinato: 0 }).whereNot('stato', 'Cessato')
+      .select('id', 'nome', 'cognome').orderBy('cognome').orderBy('nome'),
+    agendeCommerciali.list(knex)
+  ]);
+  return {
+    items,
+    people: [
+      ...teams.map(p => ({ key: 'caposquadra:' + p.id, label: 'Caposquadra · ' + agendeCommerciali.fullName(p) })),
+      ...people.map(p => ({ key: 'commerciale:' + p.id, label: 'Commerciale · ' + agendeCommerciali.fullName(p), token: p.token }))
+    ]
+  };
+}));
+app.get('/api/commerciali-agenda', agendaAction(() => agendeCommerciali.list(knex)));
+app.post('/api/commerciali-agenda', agendaAction(req => agendeCommerciali.save(knex, null, req.body)));
+app.put('/api/commerciali-agenda/:id', agendaAction(req => agendeCommerciali.save(knex, req.params.id, req.body)));
+app.post('/api/commerciali-agenda/:id/link', agendaAction(req =>
+  knex('commerciali_agenda').where({ id: req.params.id }).update({ token: agendeCommerciali.token() })));
+app.post('/api/appuntamenti-preventivi/:id/assegna', agendaAction(req => appuntamentiPreventivi.assign(req.params.id, req.body)));
 app.get('/api/appuntamenti-preventivi', async (req, res) => {
   try { res.json(await appuntamentiPreventivi.list()); }
   catch (error) { res.status(500).json({ error: 'Impossibile caricare gli appuntamenti.' }); }
